@@ -147,6 +147,18 @@ hdiutil convert "$RWDMG" -format UDZO -o "$DMG" >/dev/null
 rm -f "$RWDMG"
 rm -rf "$STAGE"
 
+# ── Sign the DMG (only when SIGN_IDENTITY is set) ──
+# The app inside is already signed, but the disk image needs a signature of
+# its own: without one, `spctl --type install` (docs/RELEASE-SIGNING.md)
+# rejects it as "no usable signature" even with the notarization ticket
+# stapled, and security tools flag the unsigned image. Signed BEFORE
+# notarizing so the ticket covers the signed image.
+if [[ -n "${SIGN_IDENTITY:-}" ]]; then
+    echo "==> codesign DMG"
+    codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"
+    codesign --verify --strict --verbose=2 "$DMG"
+fi
+
 # ── Notarize + staple ──
 # Local: a stored keychain profile (xcrun notarytool store-credentials …).
 # CI:    an App Store Connect API key (no keychain on the runner).
