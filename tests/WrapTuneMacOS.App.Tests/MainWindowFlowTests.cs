@@ -40,6 +40,21 @@ public sealed class MainWindowFlowTests
     }
 
     [AvaloniaFact]
+    public void New_package_forgets_the_last_runs_output()
+    {
+        // Back on the form, Open Output Folder must mean the form's folder,
+        // not reveal the package of a run the user has moved on from.
+        using var fixture = new FlowFixture();
+        var w = fixture.RunPackageToCompletion();
+        Assert.EndsWith("setup.intunewin", w.LastOutputPath);
+
+        w.FindControl<Button>("BtnNewPackage")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        FlowFixture.Pump(TimeSpan.FromMilliseconds(100));
+
+        Assert.Null(w.LastOutputPath);
+    }
+
+    [AvaloniaFact]
     public void Failure_keeps_package_visible_as_the_retry_action()
     {
         using var fixture = new FlowFixture();

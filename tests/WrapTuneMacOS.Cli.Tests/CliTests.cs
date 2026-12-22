@@ -95,6 +95,27 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
+    public async Task Pack_rejects_an_existing_output_before_it_touches_signing()
+    {
+        // Same reason as the bad-name case: with overwrite off the engine
+        // refuses an existing package, so that must stop the run before
+        // signing rewrites the payload. The signing setup is unusable on
+        // purpose, so reaching it would fail with a different message.
+        var setup = Path.Combine(_src, "setup.ps1");
+        var before = File.ReadAllBytes(setup);
+        Directory.CreateDirectory(_out);
+        File.WriteAllText(Path.Combine(_out, "setup.intunewin"), "earlier package");
+
+        var r = await RunAsync("pack", "-c", _src, "-s", setup, "-o", _out,
+            "--pfx", Path.Combine(_root, "no-such.pfx"));
+
+        Assert.Equal(1, r.Exit);
+        Assert.Contains("already exists", r.Err);
+        Assert.Equal(before, File.ReadAllBytes(setup));
+        Assert.Equal("earlier package", File.ReadAllText(Path.Combine(_out, "setup.intunewin")));
+    }
+
+    [Fact]
     public async Task Official_tool_style_flags_without_a_subcommand_mean_pack()
     {
         var r = await RunAsync("-c", _src, "-s", Path.Combine(_src, "setup.ps1"), "-o", _out);

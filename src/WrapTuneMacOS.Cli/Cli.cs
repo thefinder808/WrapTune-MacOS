@@ -87,11 +87,17 @@ internal static class Cli
         var progress = quiet ? null : new LineWriter(stdout);
 
         // Checked here, not left to the engine: signing rewrites the payload
-        // in place, so a name the engine will refuse must stop the run first.
+        // in place, so a name or an existing output the engine will refuse
+        // must stop the run first.
         var name = opts.GetValueOrDefault("--name");
         if (IntuneWinWriter.OutputNameError(name) is { } nameError)
         {
             stderr.WriteLine("error: " + nameError);
+            return 1;
+        }
+        if (IntuneWinWriter.ExistingOutputError(output, name, setup, overwrite) is { } existsError)
+        {
+            stderr.WriteLine("error: " + existsError);
             return 1;
         }
 

@@ -50,6 +50,8 @@ public partial class MainWindow : Window
     private bool _queueDone;           // the run view is showing a finished batch's results
     private bool InQueue => _queue.Count > 0;
     internal IReadOnlyList<QueueItem> Queue => _queue;
+    /// <summary>The package "Open Output Folder" reveals; null on the form.</summary>
+    internal string? LastOutputPath => _lastOutputPath;
     private string? _sizeHint;         // "est. 39.8 MB" once the source folder has been walked
     private bool _themeChosen;         // false = follow the macOS appearance
     private readonly System.Diagnostics.Stopwatch _elapsed = new();
@@ -907,6 +909,12 @@ public partial class MainWindow : Window
         string source, string setup, string output, string? outputName, SigningOptions? signing,
         bool overwrite, IProgress<string> progress, CancellationToken ct)
     {
+        // The engine refuses an existing output when overwrite is off. Check
+        // that first: signing below rewrites the payload in place, and it
+        // shouldn't be changed for a run that is going to be refused.
+        if (IntuneWinWriter.ExistingOutputError(output, outputName, setup, overwrite) is { } existsError)
+            return (null, existsError, _activeStage ?? PackageStage.Assemble);
+
         // Signing runs BEFORE wrapping (in place); the app drives its stage
         // row directly since the engine's log lines aren't prefix-stable.
         if (signing is not null)
