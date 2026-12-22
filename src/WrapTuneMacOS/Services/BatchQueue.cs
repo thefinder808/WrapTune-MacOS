@@ -56,8 +56,13 @@ public static class BatchQueue
             if (!seenFolders.Add(folder)) continue;
 
             var baseName = Path.GetFileName(folder);
-            if (baseName.Length == 0 || IntuneWinWriter.OutputNameError(baseName) is not null)
+            if (string.IsNullOrWhiteSpace(baseName) || IntuneWinWriter.OutputNameError(baseName) is not null)
                 baseName = "package";   // a volume root, or a folder name Windows wouldn't accept
+            else
+                // Compare names as the engine will write them (trimmed, a
+                // trailing ".intunewin" dropped), or "Zoom" and "Zoom.intunewin"
+                // would both become Zoom.intunewin.
+                baseName = IntuneWinWriter.ResolveOutputName(baseName, setupFile: "");
 
             var name = baseName;
             for (int n = 2; !takenNames.Add(name); n++)

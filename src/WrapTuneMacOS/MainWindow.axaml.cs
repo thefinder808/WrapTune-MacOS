@@ -50,6 +50,8 @@ public partial class MainWindow : Window
     private bool _queueDone;           // the run view is showing a finished batch's results
     private bool InQueue => _queue.Count > 0;
     internal IReadOnlyList<QueueItem> Queue => _queue;
+    /// <summary>The package "Open Output Folder" reveals; null on the form.</summary>
+    internal string? LastOutputPath => _lastOutputPath;
     private string? _sizeHint;         // "est. 39.8 MB" once the source folder has been walked
     private bool _themeChosen;         // false = follow the macOS appearance
     private readonly System.Diagnostics.Stopwatch _elapsed = new();
@@ -164,10 +166,13 @@ public partial class MainWindow : Window
         SaveCurrentSettings();
     }
 
-    private void OnUseSystemTheme(object? sender, EventArgs e)
+    internal void OnUseSystemTheme(object? sender, EventArgs e)
     {
         _themeChosen = false;
-        ApplyTheme(_theme);
+        // Stored as "Daylight" on purpose: LoadSettings reads a saved
+        // "Midnight" as a hand-picked theme (settings from before ThemeChosen
+        // existed), which would undo this choice on the next launch.
+        ApplyTheme("Daylight");
         SaveCurrentSettings();
     }
 
@@ -696,18 +701,20 @@ public partial class MainWindow : Window
     {
         UpdateFlowUi();
         // Debounce the folder-walk / MSI-parse so typing doesn't thrash disk.
-        _derivedDebounce?.Stop();
-        _derivedDebounce ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
-        _derivedDebounce.Tick += DerivedDebounceTick;
+        // The handler is attached once: adding it per call would run one
+        // folder walk for every change that landed inside the window.
+        if (_derivedDebounce is null)
+        {
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                _ = RefreshDerivedAsync();
+            };
+            _derivedDebounce = timer;
+        }
         _derivedDebounce.Stop();
         _derivedDebounce.Start();
-
-        void DerivedDebounceTick(object? s, EventArgs e)
-        {
-            _derivedDebounce!.Tick -= DerivedDebounceTick;
-            _derivedDebounce.Stop();
-            _ = RefreshDerivedAsync();
-        }
     }
 
     private int PathsSet()
@@ -721,7 +728,9 @@ public partial class MainWindow : Window
 
     private void UpdateFlowUi()
     {
-        if (_running) return;
+        // The form's footer state must not leak onto the run view — that covers
+        // the done and failed screens too, where _running is already false.
+        if (_running || PanelRunning.IsVisible) return;
 
         var pathsSet = PathsSet();
         var signingOn = ChkSignPayload.IsChecked == true;
@@ -805,7 +814,9 @@ public partial class MainWindow : Window
                 return (0, 0L);
             }
         });
-        if (gen != _derivedGeneration) return;   // a newer path superseded this walk
+        // A newer path superseded this walk, or a queue took over the header
+        // while it was running.
+        if (gen != _derivedGeneration || InQueue) return;
 
         TxtSourceSummary.Text = fileCount > 0
             ? PackagingFlow.SourceSummary(fileCount, totalBytes)
@@ -817,7 +828,7 @@ public partial class MainWindow : Window
             Path.GetExtension(setup).Equals(".msi", StringComparison.OrdinalIgnoreCase))
         {
             var msi = await Task.Run(() => PackageInspector.TryReadMsiInfo(setup));
-            if (gen != _derivedGeneration) return;
+            if (gen != _derivedGeneration || InQueue) return;
             RowMsi.IsVisible = msi is not null;
             if (msi is not null) TxtMsiReadout.Text = PackagingFlow.MsiReadout(msi);
         }
@@ -898,6 +909,12 @@ public partial class MainWindow : Window
         string source, string setup, string output, string? outputName, SigningOptions? signing,
         bool overwrite, IProgress<string> progress, CancellationToken ct)
     {
+        // The engine refuses an existing output when overwrite is off. Check
+        // that first: signing below rewrites the payload in place, and it
+        // shouldn't be changed for a run that is going to be refused.
+        if (IntuneWinWriter.ExistingOutputError(output, outputName, setup, overwrite) is { } existsError)
+            return (null, existsError, _activeStage ?? PackageStage.Assemble);
+
         // Signing runs BEFORE wrapping (in place); the app drives its stage
         // row directly since the engine's log lines aren't prefix-stable.
         if (signing is not null)
@@ -931,18 +948,18 @@ public partial class MainWindow : Window
     /// rest; Cancel stops the current one and leaves the remainder not run.</summary>
     private async Task RunQueueAsync()
     {
-        var items = _queue.ToList();
-        var output = TxtOutputFolder.Text!.Trim();
-        bool signing = ChkSignPayload.IsChecked == true;
-        bool overwrite = ChkOverwrite.IsChecked == true;
-        var options = signing ? BuildSigningOptions() : null;
-        var progress = new Progress<string>(OnProgressLine);
-        var total = System.Diagnostics.Stopwatch.StartNew();
-        var results = new List<QueueResult>();
-        _cts = new CancellationTokenSource();
-
         try
         {
+            var items = _queue.ToList();
+            var output = TxtOutputFolder.Text!.Trim();
+            bool signing = ChkSignPayload.IsChecked == true;
+            bool overwrite = ChkOverwrite.IsChecked == true;
+            var options = signing ? BuildSigningOptions() : null;
+            var progress = new Progress<string>(OnProgressLine);
+            var total = System.Diagnostics.Stopwatch.StartNew();
+            var results = new List<QueueResult>();
+            _cts = new CancellationTokenSource();
+
             for (int i = 0; i < items.Count; i++)
             {
                 var item = items[i];
@@ -983,6 +1000,14 @@ public partial class MainWindow : Window
             }
 
             CompleteQueue(results, output, total.Elapsed);
+        }
+        catch (Exception ex)
+        {
+            // Backstop, as in the single run: this is awaited from an async
+            // void handler, so anything escaping would take the process down.
+            AppendOutput("ERROR  " + ex.Message);
+            ExitToForm();
+            SetStatus("Batch failed — " + ex.Message, "Error");
         }
         finally
         {
@@ -1098,8 +1123,8 @@ public partial class MainWindow : Window
 
     private void BtnCancel_Click(object? sender, RoutedEventArgs e)
     {
-        // The zip stage can't be interrupted mid-stream (BCL limitation), so a
-        // cancel there lands at the next stage boundary — hence the status hint.
+        // Zip and encrypt stop at their next chunk; the short stages finish
+        // first — hence the "cancelling…" hint rather than an instant exit.
         BtnCancel.IsEnabled = false;
         SetStatus("cancelling…", "Error");
         if (_activeStage is { } active && _stageRows.TryGetValue(active, out var row))
@@ -1155,6 +1180,9 @@ public partial class MainWindow : Window
         _zipPercent = null;
         _activeStage = null;
         _activeSpinner = null;
+        // A new run: the last run's package is no longer "the output".
+        _lastOutputPath = null;
+        _lastOutputFile = null;
 
         BuildStageRows(signing, isMsi);
 
@@ -1228,6 +1256,10 @@ public partial class MainWindow : Window
     private void ExitToForm()
     {
         _running = false;
+        // Back on the form, "Open Output Folder" means the folder in the
+        // form — not the package of a run the user has moved on from.
+        _lastOutputPath = null;
+        _lastOutputFile = null;
         StopRunTimers();
         PanelRunning.IsVisible = false;
         PanelForm.IsVisible = true;
@@ -1602,18 +1634,30 @@ public partial class MainWindow : Window
 
     private void OnWindowDragOver(object? sender, DragEventArgs e)
     {
-        var kind = ClassifyDrag(e, out _);
+        var kind = AllowedDrop(ClassifyDrag(e, out _));
         e.DragEffects = kind is not null ? DragDropEffects.Link : DragDropEffects.None;
         ShowDropTarget(kind);
         e.Handled = true;
     }
 
+    /// <summary>True while the run view is up: packaging, or showing its done or
+    /// failed result. The form is hidden behind it then.</summary>
+    private bool RunViewShowing => _running || PanelRunning.IsVisible;
+
+    /// <summary>What a drop may do right now. While the run view is up only
+    /// inspecting a package (read-only) is allowed: anything else would change
+    /// the hidden form, which the user only finds out about after
+    /// "← new package".</summary>
+    private DropKind? AllowedDrop(DropKind? kind) =>
+        RunViewShowing && kind != DropKind.InspectPackage ? null : kind;
+
     /// <summary>Shows where a drag would land before it's dropped: the row it
     /// would fill lights up and the footer says what letting go will do. Null
-    /// clears it. Mid-run only "inspect" is possible, so nothing else is offered.</summary>
+    /// clears it. With the run view up only "inspect" is possible, so nothing
+    /// else is offered.</summary>
     internal void ShowDropTarget(DropKind? kind)
     {
-        if (_running && kind != DropKind.InspectPackage) kind = null;
+        kind = AllowedDrop(kind);
         if (kind == _dropTarget) return;
         _dropTarget = kind;
 
@@ -1623,7 +1667,7 @@ public partial class MainWindow : Window
         DropZone.Classes.Set("dropTarget",
             kind is DropKind.SourceFolder or DropKind.InspectPackage or DropKind.Queue);
 
-        if (_running) return;   // the footer belongs to the run
+        if (RunViewShowing) return;   // the footer belongs to the run and its result
         if (kind is { } k) SetStatus(PackagingFlow.DropHint(k), "AccentLink");
         else UpdateFlowUi();    // put the normal status back
     }
@@ -1631,29 +1675,36 @@ public partial class MainWindow : Window
     private void OnWindowDrop(object? sender, DragEventArgs e)
     {
         ShowDropTarget(null);
-        if (ClassifyDrag(e, out var paths) is not { } kind) return;
+        ApplyDrop(ClassifyDrag(e, out var paths), paths);
+        e.Handled = true;
+    }
+
+    /// <summary>Carries out a drop of <paramref name="paths"/> classified as
+    /// <paramref name="kind"/>, if it is allowed right now (see AllowedDrop).</summary>
+    internal void ApplyDrop(DropKind? kind, IReadOnlyList<string> paths)
+    {
+        if (AllowedDrop(kind) is not { } allowed || paths.Count == 0) return;
         var path = paths[0];
 
-        switch (kind)
+        switch (allowed)
         {
-            case DropKind.Queue when !_running:
+            case DropKind.Queue:
                 AddToQueue(paths);
                 break;
             case DropKind.InspectPackage:
                 // Inspecting is read-only, so it's fine even mid-run.
                 new InspectWindow(path).Show(this);
                 break;
-            case DropKind.OutputFolder when !_running:
+            case DropKind.OutputFolder:
                 TxtOutputFolder.Text = path;
                 break;
-            case DropKind.SourceFolder when !_running:
+            case DropKind.SourceFolder:
                 ApplySourceFolder(path);
                 break;
-            case DropKind.SetupFile when !_running:
+            case DropKind.SetupFile:
                 TxtSetupFile.Text = path;
                 break;
         }
-        e.Handled = true;
     }
 
     private static bool IsWithin(DragEventArgs e, Visual target) =>

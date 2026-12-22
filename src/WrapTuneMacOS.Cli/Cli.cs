@@ -86,6 +86,21 @@ internal static class Cli
         bool overwrite = quiet || opts.ContainsKey("--overwrite");   // official -q semantics
         var progress = quiet ? null : new LineWriter(stdout);
 
+        // Checked here, not left to the engine: signing rewrites the payload
+        // in place, so a name or an existing output the engine will refuse
+        // must stop the run first.
+        var name = opts.GetValueOrDefault("--name");
+        if (IntuneWinWriter.OutputNameError(name) is { } nameError)
+        {
+            stderr.WriteLine("error: " + nameError);
+            return 1;
+        }
+        if (IntuneWinWriter.ExistingOutputError(output, name, setup, overwrite) is { } existsError)
+        {
+            stderr.WriteLine("error: " + existsError);
+            return 1;
+        }
+
         var signing = BuildSigningOptions(opts, Environment.GetEnvironmentVariable);
         if (signing is not null)
         {
@@ -101,7 +116,7 @@ internal static class Cli
         }
 
         var result = await new IntuneWinWriter().PackageAsync(
-            new PackageRequest(source, setup, output, overwrite, opts.GetValueOrDefault("--name")), progress, ct);
+            new PackageRequest(source, setup, output, overwrite, name), progress, ct);
         if (!result.Success)
         {
             stderr.WriteLine("error: " + result.Error);
@@ -302,7 +317,7 @@ internal static class Cli
           -s, --setup <file>     the installer inside the source folder
           -o, --output <dir>     where the .intunewin is written
               --name <name>      output file name (default: the setup file's name)
-          -q, --quiet           suppress progress; silently overwrites (official -q)
+          -q, --quiet            suppress progress; silently overwrites (official -q)
               --overwrite        replace an existing .intunewin
 
         payload signing (optional — presence of a mode flag enables it):

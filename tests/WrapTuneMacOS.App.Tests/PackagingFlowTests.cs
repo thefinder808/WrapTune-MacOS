@@ -140,6 +140,28 @@ public sealed class PackagingFlowTests
     }
 
     [Fact]
+    public void Setup_guess_is_null_for_a_folder_that_cannot_be_listed()
+    {
+        // It runs inside a drop handler: an unreadable folder must come back
+        // as "no guess", never as an exception on the UI thread.
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root") return;
+
+        var folder = Path.Combine(Path.GetTempPath(), "wraptune-locked-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "setup.msi"), "x");
+        try
+        {
+            File.SetUnixFileMode(folder, UnixFileMode.None);
+            Assert.Null(PackagingFlow.GuessSetupFile(folder));
+        }
+        finally
+        {
+            File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Installers_are_listed_nearest_the_top_first_and_capped()
     {
         var folder = FolderWith(

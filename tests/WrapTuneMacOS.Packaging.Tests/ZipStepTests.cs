@@ -258,6 +258,30 @@ public sealed class ZipStepTests
         => Assert.Null(IntuneWinWriter.OutputNameError(name));
 
     [Fact]
+    public void An_existing_output_is_reported_only_when_overwrite_is_off()
+    {
+        using var ws = new TestWorkspace();
+        ws.AddSourceFile("setup.exe", "installer");
+        var setup = Path.Combine(ws.Source, "setup.exe");
+        Directory.CreateDirectory(ws.Output);
+
+        // Nothing there yet.
+        Assert.Null(IntuneWinWriter.ExistingOutputError(ws.Output, null, setup, overwrite: false));
+
+        File.WriteAllText(Path.Combine(ws.Output, "setup.intunewin"), "earlier");
+        Assert.Contains("already exists",
+            IntuneWinWriter.ExistingOutputError(ws.Output, null, setup, overwrite: false)!, StringComparison.Ordinal);
+        Assert.Null(IntuneWinWriter.ExistingOutputError(ws.Output, null, setup, overwrite: true));
+
+        // Resolved the way the engine names the file: a typed ".intunewin"
+        // and a custom name both count.
+        Assert.NotNull(IntuneWinWriter.ExistingOutputError(ws.Output, "setup.intunewin", setup, overwrite: false));
+        Assert.Null(IntuneWinWriter.ExistingOutputError(ws.Output, "other", setup, overwrite: false));
+        Assert.Equal(Path.Combine(Path.GetFullPath(ws.Output), "other.intunewin"),
+            IntuneWinWriter.OutputPath(ws.Output, "other", setup));
+    }
+
+    [Fact]
     public void A_file_is_inside_a_folder_only_when_it_is_beneath_it()
     {
         var root = Path.Combine(Path.GetTempPath(), "wraptune-inside");

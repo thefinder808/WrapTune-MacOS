@@ -94,12 +94,10 @@ public sealed class IntuneWinWriter : IIntuneWinPackager
         if (OutputNameError(request.OutputName) is { } nameError)
             return PackageResult.Fail(nameError);
 
-        var outputPath = Path.Combine(
-            Path.GetFullPath(request.OutputFolder),
-            ResolveOutputName(request.OutputName, setupFile) + PackageExtension);
+        var outputPath = OutputPath(request.OutputFolder, request.OutputName, setupFile);
 
-        if (File.Exists(outputPath) && !request.Overwrite)
-            return PackageResult.Fail($"Output already exists: {outputPath}. Enable overwrite to replace it.");
+        if (ExistingOutputError(request.OutputFolder, request.OutputName, setupFile, request.Overwrite) is { } existsError)
+            return PackageResult.Fail(existsError);
 
         var work = Path.Combine(Path.GetTempPath(), "wraptune-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(work);
@@ -231,6 +229,22 @@ public sealed class IntuneWinWriter : IIntuneWinPackager
         string.IsNullOrWhiteSpace(outputName)
             ? Path.GetFileNameWithoutExtension(setupFile)
             : StripPackageExtension(outputName.Trim());
+
+    /// <summary>The full path the package will be written to.</summary>
+    public static string OutputPath(string outputFolder, string? outputName, string setupFile) =>
+        Path.Combine(Path.GetFullPath(outputFolder), ResolveOutputName(outputName, setupFile) + PackageExtension);
+
+    /// <summary>Why the run would stop because the package already exists and
+    /// overwrite is off, or null when it can go ahead. The engine checks this
+    /// itself; callers that sign the payload first (the CLI and the app) check
+    /// it before signing too, since signing rewrites the payload in place and a
+    /// run refused afterwards would leave it changed for nothing.</summary>
+    public static string? ExistingOutputError(string outputFolder, string? outputName, string setupFile, bool overwrite)
+    {
+        if (overwrite || string.IsNullOrWhiteSpace(outputFolder)) return null;
+        var path = OutputPath(outputFolder, outputName, setupFile);
+        return File.Exists(path) ? $"Output already exists: {path}. Enable overwrite to replace it." : null;
+    }
 
     private static string StripPackageExtension(string name) =>
         name.EndsWith(PackageExtension, StringComparison.OrdinalIgnoreCase)

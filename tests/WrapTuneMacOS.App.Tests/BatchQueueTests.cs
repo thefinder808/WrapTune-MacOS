@@ -71,6 +71,19 @@ public sealed class BatchQueueTests : IDisposable
     }
 
     [Fact]
+    public void Names_are_told_apart_as_the_engine_will_write_them()
+    {
+        // The engine drops a trailing ".intunewin", so these two folders would
+        // otherwise both be written as Zoom.intunewin.
+        var plain = Folder(Path.Combine("vendor-a", "Zoom"), "setup.msi");
+        var suffixed = Folder(Path.Combine("vendor-b", "Zoom.intunewin"), "setup.msi");
+
+        var items = BatchQueue.Plan([plain, suffixed]);
+
+        Assert.Equal(["Zoom", "Zoom (2)"], items.Select(i => i.OutputName));
+    }
+
+    [Fact]
     public void Files_missing_folders_and_repeats_are_left_out_of_the_queue()
     {
         var zoom = Folder("Zoom", "setup.msi");

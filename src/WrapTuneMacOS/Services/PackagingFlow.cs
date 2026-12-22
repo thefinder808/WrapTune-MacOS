@@ -139,10 +139,18 @@ public static class PackagingFlow
     {
         if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder)) return null;
 
-        var installers = Directory.GetFiles(folder)
-            .Where(f => InstallerExtensions.IsInstaller(f) && !IntuneWinWriter.IsMacMetadataFile(f))
-            .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+        string[] installers;
+        try
+        {
+            installers = Directory.GetFiles(folder)
+                .Where(f => InstallerExtensions.IsInstaller(f) && !IntuneWinWriter.IsMacMetadataFile(f))
+                .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+        catch
+        {
+            return null;   // unreadable folder — no guess; the user picks (or packaging reports it)
+        }
 
         foreach (var launcher in SharedSetupNames)
         {
