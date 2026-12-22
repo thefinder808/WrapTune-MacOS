@@ -199,6 +199,27 @@ public sealed class MainWindowFlowTests
     }
 
     [AvaloniaFact]
+    public void The_done_screen_keeps_its_footer_when_the_form_behind_it_would_refresh()
+    {
+        using var fixture = new FlowFixture();
+        var w = fixture.RunPackageToCompletion();
+        var status = w.FindControl<TextBlock>("TxtStatus")!;
+        var done = status.Text;
+        Assert.StartsWith("done", done);
+
+        // A drag passing over the window…
+        w.ShowDropTarget(DropKind.SourceFolder);
+        w.ShowDropTarget(null);
+        // …and a change to the form hidden behind the result.
+        w.FindControl<TextBox>("TxtOutputFolder")!.Text = Path.Combine(fixture.Root, "elsewhere");
+        FlowFixture.Pump(TimeSpan.FromMilliseconds(100));
+
+        Assert.Equal(done, status.Text);
+        Assert.False(w.FindControl<Border>("KbdChip")!.IsVisible);        // no ⌘R beside a hidden Package
+        Assert.False(w.FindControl<TextBlock>("TxtPackageHint")!.IsVisible);
+    }
+
+    [AvaloniaFact]
     public void Setup_menu_lists_the_folders_installers_and_marks_the_current_one()
     {
         using var fixture = new FlowFixture();

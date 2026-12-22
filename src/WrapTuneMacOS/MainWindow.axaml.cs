@@ -164,10 +164,13 @@ public partial class MainWindow : Window
         SaveCurrentSettings();
     }
 
-    private void OnUseSystemTheme(object? sender, EventArgs e)
+    internal void OnUseSystemTheme(object? sender, EventArgs e)
     {
         _themeChosen = false;
-        ApplyTheme(_theme);
+        // Stored as "Daylight" on purpose: LoadSettings reads a saved
+        // "Midnight" as a hand-picked theme (settings from before ThemeChosen
+        // existed), which would undo this choice on the next launch.
+        ApplyTheme("Daylight");
         SaveCurrentSettings();
     }
 
@@ -696,18 +699,20 @@ public partial class MainWindow : Window
     {
         UpdateFlowUi();
         // Debounce the folder-walk / MSI-parse so typing doesn't thrash disk.
-        _derivedDebounce?.Stop();
-        _derivedDebounce ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
-        _derivedDebounce.Tick += DerivedDebounceTick;
+        // The handler is attached once: adding it per call would run one
+        // folder walk for every change that landed inside the window.
+        if (_derivedDebounce is null)
+        {
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                _ = RefreshDerivedAsync();
+            };
+            _derivedDebounce = timer;
+        }
         _derivedDebounce.Stop();
         _derivedDebounce.Start();
-
-        void DerivedDebounceTick(object? s, EventArgs e)
-        {
-            _derivedDebounce!.Tick -= DerivedDebounceTick;
-            _derivedDebounce.Stop();
-            _ = RefreshDerivedAsync();
-        }
     }
 
     private int PathsSet()
@@ -721,7 +726,9 @@ public partial class MainWindow : Window
 
     private void UpdateFlowUi()
     {
-        if (_running) return;
+        // The form's footer state must not leak onto the run view — that covers
+        // the done and failed screens too, where _running is already false.
+        if (_running || PanelRunning.IsVisible) return;
 
         var pathsSet = PathsSet();
         var signingOn = ChkSignPayload.IsChecked == true;
@@ -805,7 +812,9 @@ public partial class MainWindow : Window
                 return (0, 0L);
             }
         });
-        if (gen != _derivedGeneration) return;   // a newer path superseded this walk
+        // A newer path superseded this walk, or a queue took over the header
+        // while it was running.
+        if (gen != _derivedGeneration || InQueue) return;
 
         TxtSourceSummary.Text = fileCount > 0
             ? PackagingFlow.SourceSummary(fileCount, totalBytes)
@@ -817,7 +826,7 @@ public partial class MainWindow : Window
             Path.GetExtension(setup).Equals(".msi", StringComparison.OrdinalIgnoreCase))
         {
             var msi = await Task.Run(() => PackageInspector.TryReadMsiInfo(setup));
-            if (gen != _derivedGeneration) return;
+            if (gen != _derivedGeneration || InQueue) return;
             RowMsi.IsVisible = msi is not null;
             if (msi is not null) TxtMsiReadout.Text = PackagingFlow.MsiReadout(msi);
         }
@@ -931,18 +940,18 @@ public partial class MainWindow : Window
     /// rest; Cancel stops the current one and leaves the remainder not run.</summary>
     private async Task RunQueueAsync()
     {
-        var items = _queue.ToList();
-        var output = TxtOutputFolder.Text!.Trim();
-        bool signing = ChkSignPayload.IsChecked == true;
-        bool overwrite = ChkOverwrite.IsChecked == true;
-        var options = signing ? BuildSigningOptions() : null;
-        var progress = new Progress<string>(OnProgressLine);
-        var total = System.Diagnostics.Stopwatch.StartNew();
-        var results = new List<QueueResult>();
-        _cts = new CancellationTokenSource();
-
         try
         {
+            var items = _queue.ToList();
+            var output = TxtOutputFolder.Text!.Trim();
+            bool signing = ChkSignPayload.IsChecked == true;
+            bool overwrite = ChkOverwrite.IsChecked == true;
+            var options = signing ? BuildSigningOptions() : null;
+            var progress = new Progress<string>(OnProgressLine);
+            var total = System.Diagnostics.Stopwatch.StartNew();
+            var results = new List<QueueResult>();
+            _cts = new CancellationTokenSource();
+
             for (int i = 0; i < items.Count; i++)
             {
                 var item = items[i];
@@ -983,6 +992,14 @@ public partial class MainWindow : Window
             }
 
             CompleteQueue(results, output, total.Elapsed);
+        }
+        catch (Exception ex)
+        {
+            // Backstop, as in the single run: this is awaited from an async
+            // void handler, so anything escaping would take the process down.
+            AppendOutput("ERROR  " + ex.Message);
+            ExitToForm();
+            SetStatus("Batch failed — " + ex.Message, "Error");
         }
         finally
         {
@@ -1098,8 +1115,8 @@ public partial class MainWindow : Window
 
     private void BtnCancel_Click(object? sender, RoutedEventArgs e)
     {
-        // The zip stage can't be interrupted mid-stream (BCL limitation), so a
-        // cancel there lands at the next stage boundary — hence the status hint.
+        // Zip and encrypt stop at their next chunk; the short stages finish
+        // first — hence the "cancelling…" hint rather than an instant exit.
         BtnCancel.IsEnabled = false;
         SetStatus("cancelling…", "Error");
         if (_activeStage is { } active && _stageRows.TryGetValue(active, out var row))
@@ -1155,6 +1172,9 @@ public partial class MainWindow : Window
         _zipPercent = null;
         _activeStage = null;
         _activeSpinner = null;
+        // A new run: the last run's package is no longer "the output".
+        _lastOutputPath = null;
+        _lastOutputFile = null;
 
         BuildStageRows(signing, isMsi);
 
@@ -1228,6 +1248,10 @@ public partial class MainWindow : Window
     private void ExitToForm()
     {
         _running = false;
+        // Back on the form, "Open Output Folder" means the folder in the
+        // form — not the package of a run the user has moved on from.
+        _lastOutputPath = null;
+        _lastOutputFile = null;
         StopRunTimers();
         PanelRunning.IsVisible = false;
         PanelForm.IsVisible = true;
@@ -1623,7 +1647,7 @@ public partial class MainWindow : Window
         DropZone.Classes.Set("dropTarget",
             kind is DropKind.SourceFolder or DropKind.InspectPackage or DropKind.Queue);
 
-        if (_running) return;   // the footer belongs to the run
+        if (_running || PanelRunning.IsVisible) return;   // the footer belongs to the run and its result
         if (kind is { } k) SetStatus(PackagingFlow.DropHint(k), "AccentLink");
         else UpdateFlowUi();    // put the normal status back
     }

@@ -103,6 +103,16 @@ public sealed class SmokeTests
             new AppSettings { Theme = "Midnight" }.Save();
             new MainWindow().Show();
             Assert.Equal(ThemeVariant.Dark, Application.Current!.RequestedThemeVariant);
+
+            // Going back to the system appearance from Midnight has to survive
+            // a relaunch — the rule above must not read it as a legacy Midnight.
+            new AppSettings { Theme = "Midnight", ThemeChosen = true }.Save();
+            var onMidnight = new MainWindow();
+            onMidnight.Show();
+            onMidnight.OnUseSystemTheme(null, EventArgs.Empty);
+            Assert.Equal(ThemeVariant.Default, Application.Current!.RequestedThemeVariant);
+            new MainWindow().Show();
+            Assert.Equal(ThemeVariant.Default, Application.Current!.RequestedThemeVariant);
         }
         finally
         {

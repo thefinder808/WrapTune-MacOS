@@ -78,6 +78,23 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
+    public async Task Pack_rejects_a_bad_name_before_it_touches_signing()
+    {
+        // Signing rewrites the payload in place, so the name has to be refused
+        // first. The signing setup here is unusable on purpose: reaching it
+        // would fail differently (and on a real cert, would sign the payload).
+        var setup = Path.Combine(_src, "setup.ps1");
+        var before = File.ReadAllBytes(setup);
+
+        var r = await RunAsync("pack", "-c", _src, "-s", setup, "-o", _out,
+            "--name", "bad:name", "--pfx", Path.Combine(_root, "no-such.pfx"));
+
+        Assert.Equal(1, r.Exit);
+        Assert.Contains("Output name", r.Err);
+        Assert.Equal(before, File.ReadAllBytes(setup));
+    }
+
+    [Fact]
     public async Task Official_tool_style_flags_without_a_subcommand_mean_pack()
     {
         var r = await RunAsync("-c", _src, "-s", Path.Combine(_src, "setup.ps1"), "-o", _out);
