@@ -235,6 +235,44 @@ public sealed class MainWindowFlowTests
     }
 
     [AvaloniaFact]
+    public void The_result_screen_ignores_drops_that_would_change_the_hidden_form()
+    {
+        using var fixture = new FlowFixture();
+        var w = fixture.RunPackageToCompletion();
+        var source = w.FindControl<TextBox>("TxtSourceFolder")!;
+        var original = source.Text;
+        var other = Path.Combine(fixture.Root, "other");
+        Directory.CreateDirectory(other);
+
+        // Nothing lights up as a target…
+        w.ShowDropTarget(DropKind.SourceFolder);
+        Assert.DoesNotContain("dropTarget", w.FindControl<Border>("RowSource")!.Classes);
+        Assert.DoesNotContain("dropTarget", w.FindControl<Panel>("DropZone")!.Classes);
+        w.ShowDropTarget(null);
+
+        // …and letting go changes nothing behind the result.
+        w.ApplyDrop(DropKind.SourceFolder, [other]);
+        w.ApplyDrop(DropKind.OutputFolder, [other]);
+        w.ApplyDrop(DropKind.Queue, [other, Path.Combine(fixture.Root, "src")]);
+        FlowFixture.Pump(TimeSpan.FromMilliseconds(100));
+        Assert.Equal(original, source.Text);
+        Assert.NotEqual(other, w.FindControl<TextBox>("TxtOutputFolder")!.Text);
+        Assert.Empty(w.Queue);
+
+        // Inspecting a package is read-only, so it is still offered.
+        w.ShowDropTarget(DropKind.InspectPackage);
+        Assert.Contains("dropTarget", w.FindControl<Panel>("DropZone")!.Classes);
+        w.ShowDropTarget(null);
+
+        // Back on the form, the same drop works.
+        w.FindControl<Button>("BtnNewPackage")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        FlowFixture.Pump(TimeSpan.FromMilliseconds(100));
+        w.ApplyDrop(DropKind.SourceFolder, [other]);
+        FlowFixture.Pump(TimeSpan.FromMilliseconds(100));
+        Assert.Equal(other, source.Text);
+    }
+
+    [AvaloniaFact]
     public void Setup_menu_lists_the_folders_installers_and_marks_the_current_one()
     {
         using var fixture = new FlowFixture();

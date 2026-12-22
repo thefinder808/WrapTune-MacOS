@@ -1634,18 +1634,30 @@ public partial class MainWindow : Window
 
     private void OnWindowDragOver(object? sender, DragEventArgs e)
     {
-        var kind = ClassifyDrag(e, out _);
+        var kind = AllowedDrop(ClassifyDrag(e, out _));
         e.DragEffects = kind is not null ? DragDropEffects.Link : DragDropEffects.None;
         ShowDropTarget(kind);
         e.Handled = true;
     }
 
+    /// <summary>True while the run view is up: packaging, or showing its done or
+    /// failed result. The form is hidden behind it then.</summary>
+    private bool RunViewShowing => _running || PanelRunning.IsVisible;
+
+    /// <summary>What a drop may do right now. While the run view is up only
+    /// inspecting a package (read-only) is allowed: anything else would change
+    /// the hidden form, which the user only finds out about after
+    /// "← new package".</summary>
+    private DropKind? AllowedDrop(DropKind? kind) =>
+        RunViewShowing && kind != DropKind.InspectPackage ? null : kind;
+
     /// <summary>Shows where a drag would land before it's dropped: the row it
     /// would fill lights up and the footer says what letting go will do. Null
-    /// clears it. Mid-run only "inspect" is possible, so nothing else is offered.</summary>
+    /// clears it. With the run view up only "inspect" is possible, so nothing
+    /// else is offered.</summary>
     internal void ShowDropTarget(DropKind? kind)
     {
-        if (_running && kind != DropKind.InspectPackage) kind = null;
+        kind = AllowedDrop(kind);
         if (kind == _dropTarget) return;
         _dropTarget = kind;
 
@@ -1655,7 +1667,7 @@ public partial class MainWindow : Window
         DropZone.Classes.Set("dropTarget",
             kind is DropKind.SourceFolder or DropKind.InspectPackage or DropKind.Queue);
 
-        if (_running || PanelRunning.IsVisible) return;   // the footer belongs to the run and its result
+        if (RunViewShowing) return;   // the footer belongs to the run and its result
         if (kind is { } k) SetStatus(PackagingFlow.DropHint(k), "AccentLink");
         else UpdateFlowUi();    // put the normal status back
     }
@@ -1663,29 +1675,36 @@ public partial class MainWindow : Window
     private void OnWindowDrop(object? sender, DragEventArgs e)
     {
         ShowDropTarget(null);
-        if (ClassifyDrag(e, out var paths) is not { } kind) return;
+        ApplyDrop(ClassifyDrag(e, out var paths), paths);
+        e.Handled = true;
+    }
+
+    /// <summary>Carries out a drop of <paramref name="paths"/> classified as
+    /// <paramref name="kind"/>, if it is allowed right now (see AllowedDrop).</summary>
+    internal void ApplyDrop(DropKind? kind, IReadOnlyList<string> paths)
+    {
+        if (AllowedDrop(kind) is not { } allowed || paths.Count == 0) return;
         var path = paths[0];
 
-        switch (kind)
+        switch (allowed)
         {
-            case DropKind.Queue when !_running:
+            case DropKind.Queue:
                 AddToQueue(paths);
                 break;
             case DropKind.InspectPackage:
                 // Inspecting is read-only, so it's fine even mid-run.
                 new InspectWindow(path).Show(this);
                 break;
-            case DropKind.OutputFolder when !_running:
+            case DropKind.OutputFolder:
                 TxtOutputFolder.Text = path;
                 break;
-            case DropKind.SourceFolder when !_running:
+            case DropKind.SourceFolder:
                 ApplySourceFolder(path);
                 break;
-            case DropKind.SetupFile when !_running:
+            case DropKind.SetupFile:
                 TxtSetupFile.Text = path;
                 break;
         }
-        e.Handled = true;
     }
 
     private static bool IsWithin(DragEventArgs e, Visual target) =>
