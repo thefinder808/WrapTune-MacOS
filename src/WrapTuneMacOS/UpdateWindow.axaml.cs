@@ -18,6 +18,10 @@ public partial class UpdateWindow : Window
     private readonly UpdateInfo _info;
     private readonly UpdateService _service;
 
+    /// <summary>True while the app is packaging or signing. Installing quits the
+    /// app, so it has to wait for that to finish.</summary>
+    private readonly Func<bool> _isBusy;
+
     /// <summary>Cancels an in-flight download/verify when the window closes.</summary>
     private CancellationTokenSource? _cts;
 
@@ -28,8 +32,9 @@ public partial class UpdateWindow : Window
     // Parameterless ctor for the Avalonia XAML loader/previewer only.
     public UpdateWindow() : this(new UpdateInfo("0.0.0", "", "", "", ""), new UpdateService()) { }
 
-    public UpdateWindow(UpdateInfo info, UpdateService service)
+    public UpdateWindow(UpdateInfo info, UpdateService service, Func<bool>? isBusy = null)
     {
+        _isBusy = isBusy ?? (() => false);
         _info = info;
         _service = service;
         InitializeComponent();
@@ -59,12 +64,18 @@ public partial class UpdateWindow : Window
             if (!await _service.VerifyAsync(dmg, _info.Version, _cts.Token))
             { FailSoft("Couldn’t verify the download. Open the release page to update manually."); return; }
 
+            await WaitUntilIdleAsync(_cts.Token);
+
             // Point of no return: the detached swap helper is about to launch, so
             // closing the window must no longer cancel anything.
             _swapping = true;
             SetStatus("Installing…");
             var r = await _service.InstallAndRelaunchAsync(dmg, CancellationToken.None);
             if (!r.Success) { _swapping = false; FailSoft(r.Detail); return; }
+
+            // A run can also have been started while the new version was being
+            // staged. The helper waits for us to exit, however long that takes.
+            await WaitUntilIdleAsync(CancellationToken.None);
 
             // The detached helper waits for this process to exit, swaps the bundle,
             // and relaunches the new version.
@@ -79,6 +90,15 @@ public partial class UpdateWindow : Window
             _cts?.Dispose();
             _cts = null;
         }
+    }
+
+    /// <summary>Holds the install until no packaging run is in progress: quitting
+    /// mid-run would throw away the user's work.</summary>
+    internal async Task WaitUntilIdleAsync(CancellationToken ct)
+    {
+        if (!_isBusy()) return;
+        SetStatus("Ready to install. Waiting for packaging to finish…");
+        while (_isBusy()) await Task.Delay(250, ct);
     }
 
     private void FailSoft(string message)
