@@ -62,6 +62,14 @@ public sealed class DetectionXmlTests
         Assert.False(m.MsiContainsSystemFolders);
     }
 
+    [Theory]
+    [InlineData("<ApplicationInfo><oops")]
+    [InlineData("not xml at all")]
+    [InlineData("<!DOCTYPE a [<!ENTITY x \"y\">]><ApplicationInfo>&x;</ApplicationInfo>")]
+    [InlineData("<ApplicationInfo><UnencryptedContentSize>99999999999999999999</UnencryptedContentSize><EncryptionInfo/></ApplicationInfo>")]
+    public void Unusable_xml_is_always_a_FormatException(string xml) =>
+        Assert.Throws<FormatException>(() => DetectionXml.Parse(System.Text.Encoding.UTF8.GetBytes(xml)));
+
     [Fact]
     public void Parse_without_MsiInfo_yields_null()
     {
