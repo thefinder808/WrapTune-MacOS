@@ -71,17 +71,6 @@ jobs:
           dotnet test --configuration Release --no-build
           --blame-hang --blame-hang-timeout 4m --blame-hang-dump-type mini
 
-      - name: TEMPORARY - updater accepts the live release without developer tools
-        timeout-minutes: 5
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download v2.1.1 --repo "$GITHUB_REPOSITORY" --pattern '*-osx-arm64.dmg' --dir /tmp/rel
-          export WRAPTUNE_TEST_DMG=/tmp/rel/WrapTuneMacOS-2.1.1-osx-arm64.dmg WRAPTUNE_TEST_DMG_VERSION=2.1.1
-          DEVELOPER_DIR=/nonexistent xcrun stapler validate "$WRAPTUNE_TEST_DMG" && echo "OLD CHECK: passes" || echo "OLD CHECK: fails without developer tools"
-          spctl --assess --type open --context context:primary-signature -vv "$WRAPTUNE_TEST_DMG" || true
-          DEVELOPER_DIR=/nonexistent dotnet test tests/WrapTuneMacOS.App.Tests --configuration Release --no-build --filter "FullyQualifiedName~VerifyAsync_accepts_a_genuine_release"
-
       - name: Upload hang dumps
         if: failure()
         uses: actions/upload-artifact@v7
