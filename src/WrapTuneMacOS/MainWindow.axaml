@@ -682,7 +682,7 @@
                                                        FontSize="14" FontWeight="Medium"
                                                        Foreground="{DynamicResource Fg}"
                                                        TextTrimming="CharacterEllipsis"/>
-                                            <TextBlock x:Name="TxtReceiptSummary" Classes="monoHint" Margin="0,4,0,0"
+                                            <TextBlock x:Name="TxtReceiptSummary" Classes="monoHint" TextWrapping="Wrap" Margin="0,4,0,0"
                                                        HorizontalAlignment="Left"/>
                                         </StackPanel>
                                         <Border Grid.Column="2" Classes="chip">

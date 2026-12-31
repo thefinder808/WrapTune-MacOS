@@ -81,6 +81,11 @@ the endpoints still use the older `codesigning` hostnames.)*
 - **Already-signed files are skipped.** The engine detects existing signatures
   in-process (all modes), so vendor-signed installers (Chrome, Zoom, …) are never
   clobbered.
+- **Files are checked before anything is signed.** The run stops, with the folder
+  unchanged, if the setup file's own signature is broken (the file was changed after
+  signing, say) or can't be checked, or if a script to be signed isn't saved as UTF-8 or
+  UTF-16. When you sign the whole folder, other files with a broken signature are left
+  alone and named in a warning.
 - **Scope.** By default only the **setup file** is signed. Enable *"Also sign other
   signable files in the source folder"* to sign every signable file (e.g. helper
   binaries a bootstrapper invokes).

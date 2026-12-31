@@ -938,7 +938,9 @@ public partial class MainWindow : Window
             });
 
             if (!signed.Success) return (null, signed.Error!, PackageStage.Sign, null);
-            SetStageDone(PackageStage.Sign, PackagingFlow.SignStageDetail(CurrentCertMode(), TxtPfxPath.Text));
+            var mode = signing.CertMode;
+            SetStageDone(PackageStage.Sign, PackagingFlow.SignStageDetail(mode, signing.PfxPath, signed.Summary!));
+            TxtChipSigned.Text = PackagingFlow.SignedLabel(mode, signed.Summary!);
         }
 
         var result = await _packager.PackageAsync(
@@ -984,7 +986,8 @@ public partial class MainWindow : Window
                 {
                     var (outputPath, error, _, _) = await SignAndPackageAsync(
                         item.Folder, setup, output, item.OutputName, options, overwrite, progress, _cts.Token);
-                    results.Add(new QueueResult(item, outputPath, error));
+                    results.Add(new QueueResult(item, outputPath, error,
+                        options is null ? null : TxtChipSigned.Text));
                     if (error is not null) AppendOutput("ERROR  " + error);
                 }
                 catch (OperationCanceledException)
@@ -1098,6 +1101,7 @@ public partial class MainWindow : Window
             long size = 0;
             try { size = new FileInfo(result.OutputPath!).Length; } catch { /* shown as 0 B */ }
             detailText = PackagingFlow.FormatSize(size);
+            if (result.SignedLabel is { } label) detailText += " · " + label;
         }
         else
         {
@@ -1122,7 +1126,9 @@ public partial class MainWindow : Window
 
         var row = new Border { Height = 38, Padding = new Thickness(16, 0), Child = grid };
         // The full story is a hover away: where it went, or the whole error.
-        ToolTip.SetTip(row, result.Success ? result.OutputPath : result.Skipped ? "Not run — the batch was cancelled." : result.Error);
+        ToolTip.SetTip(row, result.Success
+            ? result.OutputPath + (result.SignedLabel is { } signedAs ? "\n" + signedAs : "")
+            : result.Skipped ? "Not run — the batch was cancelled." : result.Error);
         return row;
     }
 
@@ -1201,7 +1207,7 @@ public partial class MainWindow : Window
         TxtBreadcrumb.Text =
             $"{Path.GetFileName(Path.TrimEndingDirectorySeparator(source))}/ → {Path.GetFileName(setup)} → {Abbreviate(output)}";
         ChipSigned.IsVisible = signing;
-        TxtChipSigned.Text = "signed · " + CurrentCertMode() switch
+        TxtChipSigned.Text = "signing · " + CurrentCertMode() switch
         {
             CertMode.Pkcs11 => "hsm",
             CertMode.TrustedSigning => "azure",

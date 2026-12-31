@@ -126,6 +126,16 @@ internal static class Cli
                 stderr.WriteLine("error: signing failed — " + signed.Error);
                 return 1;
             }
+            // Asked to sign and didn't, or not fully: say so even in quiet mode.
+            var done = signed.Summary!;
+            var setupName = Path.GetFileName(setup);
+            if (done.Setup == SetupSignature.AlreadySigned)
+                stderr.WriteLine($"note: {setupName} already had a signature and was left as it is.");
+            else if (done.Setup == SetupSignature.NotSignable)
+                stderr.WriteLine($"note: {setupName} can't carry a signature; {done.SignedCount} other file(s) were signed.");
+            if (done.Unconfirmed.Count > 0)
+                stderr.WriteLine("warning: the existing signature is broken or can't be checked on: " +
+                                 string.Join(", ", done.Unconfirmed));
         }
 
         var result = await new IntuneWinWriter().PackageAsync(

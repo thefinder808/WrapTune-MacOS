@@ -20,8 +20,9 @@ public sealed class QueueItem
 
 /// <summary>How one queued folder turned out. Exactly one of
 /// <paramref name="OutputPath"/> / <paramref name="Error"/> is set, or neither
-/// when the item never ran (the batch was cancelled before reaching it).</summary>
-public sealed record QueueResult(QueueItem Item, string? OutputPath, string? Error)
+/// when the item never ran (the batch was cancelled before reaching it).
+/// <paramref name="SignedLabel"/> says how the payload is signed, when signing was on.</summary>
+public sealed record QueueResult(QueueItem Item, string? OutputPath, string? Error, string? SignedLabel = null)
 {
     public bool Success => OutputPath is not null;
     public bool Skipped => OutputPath is null && Error is null;
