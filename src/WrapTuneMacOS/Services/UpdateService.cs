@@ -49,6 +49,16 @@ public sealed class UpdateService
     public const string ExpectedExecutable = "WrapTuneMacOS";
     public const string ExpectedAppName = "WrapTune.app";
 
+    /// <summary>What the signature on a release must satisfy, in Apple's requirement
+    /// language: an Apple-issued Developer ID Application certificate for our team,
+    /// and notarized.</summary>
+    public const string ReleaseRequirement =
+        "=anchor apple generic" +
+        " and certificate 1[field.1.2.840.113635.100.6.2.6]" +      // Developer ID CA
+        " and certificate leaf[field.1.2.840.113635.100.6.1.13]" +  // Developer ID Application
+        " and certificate leaf[subject.OU] = \"" + ExpectedTeamId + "\"" +
+        " and notarized";
+
     private const string Owner = "thefinder808", Repo = "WrapTune-MacOS";
 
     private const string Codesign   = "/usr/bin/codesign";
@@ -256,8 +266,17 @@ public sealed class UpdateService
             var image = await RunAsync(Spctl,
                 ["--assess", "--type", "open", "--context", "context:primary-signature", "-vv", dmgPath], ct);
 
+            // Gatekeeper accepts everything once a user turns it off, so its verdict
+            // can't be the only proof. codesign checks the certificate chain and
+            // notarization regardless.
+            var appRequirement = await RunAsync(Codesign,
+                ["--verify", "--strict", "--test-requirement", ReleaseRequirement, app], ct);
+            var imageRequirement = await RunAsync(Codesign,
+                ["--verify", "--strict", "--test-requirement", ReleaseRequirement, dmgPath], ct);
+
             return identityOk && verify.ExitCode == 0 && spctl.ExitCode == 0
-                && versionOk && image.ExitCode == 0;
+                && versionOk && image.ExitCode == 0
+                && appRequirement.ExitCode == 0 && imageRequirement.ExitCode == 0;
         }
         finally
         {
