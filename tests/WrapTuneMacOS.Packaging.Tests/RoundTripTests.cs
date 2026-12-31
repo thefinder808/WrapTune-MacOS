@@ -221,6 +221,26 @@ public sealed class RoundTripTests
     }
 
     [Fact]
+    public async Task Content_that_expands_far_beyond_its_stored_size_is_refused()
+    {
+        var (result, ws) = await PackSampleAsync();
+        using var _ = ws;
+
+        // Same package, with its content entry replaced by compressed zeros.
+        using (var zip = ZipFile.Open(result.OutputPath!, ZipArchiveMode.Update))
+        {
+            const string name = "IntuneWinPackage/Contents/IntunePackage.intunewin";
+            zip.GetEntry(name)!.Delete();
+            using var s = zip.CreateEntry(name, CompressionLevel.SmallestSize).Open();
+            for (int i = 0; i < 8; i++) s.Write(new byte[1 << 20]);
+        }
+
+        var dest = Path.Combine(ws.Output, "bomb.zip");
+        Assert.Throws<FormatException>(() => IntuneWinReader.ReadToFile(result.OutputPath!, dest));
+        Assert.False(File.Exists(dest));
+    }
+
+    [Fact]
     public async Task ReadToFile_rejects_a_tampered_payload_without_writing_plaintext()
     {
         var (result, ws) = await PackSampleAsync();

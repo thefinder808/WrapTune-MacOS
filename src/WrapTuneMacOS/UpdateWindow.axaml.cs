@@ -29,6 +29,15 @@ public partial class UpdateWindow : Window
     /// shutdown — the app is committed and the window must not close under it.</summary>
     private bool _swapping;
 
+    /// <summary>True once the app is about to quit for the update; no run may start.</summary>
+    internal bool IsInstalling => _swapping;
+
+    /// <summary>The verified download, kept while the user decides when to restart.</summary>
+    private string? _verifiedDmg;
+    private string _verifiedSha256 = "";
+
+    internal string Version => _info.Version;
+
     // Parameterless ctor for the Avalonia XAML loader/previewer only.
     public UpdateWindow() : this(new UpdateInfo("0.0.0", "", "", "", ""), new UpdateService()) { }
 
@@ -55,27 +64,43 @@ public partial class UpdateWindow : Window
         _cts = new CancellationTokenSource();
         try
         {
-            SetStatus("Downloading…");
-            var dmg = await _service.DownloadAsync(
-                _info, new Progress<double>(p => Bar.Value = p), _cts.Token);
-            if (dmg is null) { FailSoft("Download failed. Open the release page to update manually."); return; }
+            if (_verifiedDmg is null)
+            {
+                SetStatus("Downloading…");
+                var dmg = await _service.DownloadAsync(
+                    _info, new Progress<double>(p => Bar.Value = p), _cts.Token);
+                if (dmg is null) { FailSoft("Download failed. Open the release page to update manually."); return; }
 
-            SetStatus("Verifying…");
-            if (!await _service.VerifyAsync(dmg, _info.Version, _cts.Token))
-            { FailSoft("Couldn’t verify the download. Open the release page to update manually."); return; }
+                SetStatus("Verifying…");
+                var sha256 = await UpdateService.Sha256Async(dmg, _cts.Token);
+                if (!await _service.VerifyAsync(dmg, _info.Version, _cts.Token))
+                { FailSoft("Couldn’t verify the download. Open the release page to update manually."); return; }
+                _verifiedDmg = dmg;
+                _verifiedSha256 = sha256;
+            }
 
-            await WaitUntilIdleAsync(_cts.Token);
+            if (_isBusy())
+            {
+                await WaitUntilIdleAsync(_cts.Token);
+                OfferRestart();   // quitting now would hide the run's result before it's been read
+                return;
+            }
 
             // Point of no return: the detached swap helper is about to launch, so
-            // closing the window must no longer cancel anything.
+            // closing the window must no longer cancel anything. Set in the same UI turn
+            // as the check above; from here the main window won't start a run.
+            _cts.Token.ThrowIfCancellationRequested();   // closed while the last check was finishing
             _swapping = true;
             SetStatus("Installing…");
-            var r = await _service.InstallAndRelaunchAsync(dmg, CancellationToken.None);
-            if (!r.Success) { _swapping = false; FailSoft(r.Detail); return; }
-
-            // A run can also have been started while the new version was being
-            // staged. The helper waits for us to exit, however long that takes.
-            await WaitUntilIdleAsync(CancellationToken.None);
+            var r = await _service.InstallAndRelaunchAsync(
+                _verifiedDmg, _verifiedSha256, _info.Version, CancellationToken.None);
+            if (!r.Success)
+            {
+                _swapping = false;
+                _verifiedDmg = null;   // a failed install deletes it
+                FailSoft(r.Detail);
+                return;
+            }
 
             // The detached helper waits for this process to exit, swaps the bundle,
             // and relaunches the new version.
@@ -84,7 +109,7 @@ public partial class UpdateWindow : Window
                 desktop.Shutdown();
         }
         catch (OperationCanceledException) { /* window closed mid-download — nothing to undo */ }
-        catch (Exception ex) { FailSoft(ex.Message); }
+        catch (Exception ex) { _swapping = false; _verifiedDmg = null; FailSoft(ex.Message); }
         finally
         {
             _cts?.Dispose();
@@ -98,7 +123,17 @@ public partial class UpdateWindow : Window
     {
         if (!_isBusy()) return;
         SetStatus("Ready to install. Waiting for packaging to finish…");
+        BtnLater.IsEnabled = true;
         while (_isBusy()) await Task.Delay(250, ct);
+    }
+
+    internal void OfferRestart()
+    {
+        SetStatus("Packaging has finished. Restart when you’re ready.");
+        Bar.IsVisible = false;
+        BtnInstall.Content = "Restart to Update";
+        BtnInstall.IsEnabled = true;
+        BtnLater.IsEnabled = true;
     }
 
     private void FailSoft(string message)

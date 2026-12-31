@@ -311,6 +311,29 @@ public sealed class ZipStepTests
     }
 
     [Fact]
+    public async Task An_unfinished_package_is_never_wrapped_and_an_old_one_is_removed()
+    {
+        using var ws = new TestWorkspace();
+        ws.AddSourceFile("setup.exe", "installer");
+        var output = Path.Combine(ws.Source, "out");   // inside the source folder
+        Directory.CreateDirectory(output);
+        var abandoned = Path.Combine(output, ".wraptune-0123.partial");
+        var recent = Path.Combine(output, ".wraptune-4567.partial");
+        File.WriteAllText(abandoned, "left by a crash");
+        File.SetLastWriteTimeUtc(abandoned, DateTime.UtcNow.AddHours(-2));
+        File.WriteAllText(recent, "perhaps another run's");
+
+        var result = await new IntuneWinWriter().PackageAsync(
+            new PackageRequest(ws.Source, Path.Combine(ws.Source, "setup.exe"), output, true, null));
+
+        Assert.True(result.Success, result.Error);
+        Assert.False(File.Exists(abandoned));
+        Assert.True(File.Exists(recent));
+        var entries = TestWorkspace.ReadZipEntries(IntuneWinReader.Read(result.OutputPath!).DecryptedZip);
+        Assert.DoesNotContain(entries.Keys, k => k.EndsWith(".partial", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void A_file_is_inside_a_folder_only_when_it_is_beneath_it()
     {
         var root = Path.Combine(Path.GetTempPath(), "wraptune-inside");

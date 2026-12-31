@@ -49,6 +49,24 @@ public sealed class UpdateService
     public const string ExpectedExecutable = "WrapTuneMacOS";
     public const string ExpectedAppName = "WrapTune.app";
 
+    /// <summary>Who a release must be signed by, in Apple's requirement language: an
+    /// Apple-issued Developer ID Application certificate for our team.</summary>
+    public const string SignerRequirement =
+        "=anchor apple generic" +
+        " and certificate 1[field.1.2.840.113635.100.6.2.6]" +      // Developer ID CA
+        " and certificate leaf[field.1.2.840.113635.100.6.1.13]" +  // Developer ID Application
+        " and certificate leaf[subject.OU] = \"" + ExpectedTeamId + "\"";
+
+    /// <summary>Exactly this app in exactly this version, signed by us. Unlike "notarized",
+    /// it can be checked offline. Null when the version isn't one we would publish.</summary>
+    public static string? InstallRequirement(string version) =>
+        Regex.IsMatch(version, @"\A[0-9]+(\.[0-9]+)*\z")
+            ? $"{SignerRequirement} and identifier \"{ExpectedBundleId}\" and info[CFBundleShortVersionString] = \"{version}\""
+            : null;
+
+    /// <summary>What a downloaded release must satisfy: our signature, and notarized.</summary>
+    public const string ReleaseRequirement = SignerRequirement + " and notarized";
+
     private const string Owner = "thefinder808", Repo = "WrapTune-MacOS";
 
     private const string Codesign   = "/usr/bin/codesign";
@@ -229,41 +247,58 @@ public sealed class UpdateService
             var app = apps[0];
             if (!string.Equals(Path.GetFileName(app), ExpectedAppName, StringComparison.Ordinal)) return false;
 
-            // codesign -d -vvv → signed identity fields (writes to stderr).
-            var d = await RunAsync(Codesign, ["-d", "-vvv", app], ct);
-            var info = d.StdOut + "\n" + d.StdErr;
-            bool identityOk =
-                string.Equals(Match(info, @"^TeamIdentifier=(.+)$"), ExpectedTeamId, StringComparison.Ordinal)
-                && string.Equals(Match(info, @"^Identifier=(.+)$"), ExpectedBundleId, StringComparison.Ordinal)
-                && string.Equals(Path.GetFileName(Match(info, @"^Executable=(.+)$") ?? ""),
-                                 ExpectedExecutable, StringComparison.Ordinal);
-
-            // Signature must verify, and Gatekeeper must accept (notarized Developer ID).
-            var verify = await RunAsync(Codesign, ["--verify", "--deep", "--strict", "--verbose=2", app], ct);
-            var spctl = await RunAsync(Spctl, ["--assess", "--type", "exec", "-vv", app], ct);
-
-            // Bind to the advertised version: CFBundleShortVersionString must equal it.
-            // The Info.plist is sealed by the (verified) signature, so this is
-            // tamper-evident.
-            bool versionOk = string.Equals(
-                await ReadShortVersionFromPlistAsync(Path.Combine(app, "Contents", "Info.plist"), ct),
-                expectedVersion, StringComparison.Ordinal);
-
-            // Defense in depth: the downloaded .dmg must itself be a signed, notarized
-            // image. Not `xcrun stapler validate`: xcrun only works with Xcode or the
-            // Command Line Tools installed, so on most Macs it failed and no update
-            // could ever be verified.
-            var image = await RunAsync(Spctl,
-                ["--assess", "--type", "open", "--context", "context:primary-signature", "-vv", dmgPath], ct);
-
-            return identityOk && verify.ExitCode == 0 && spctl.ExitCode == 0
-                && versionOk && image.ExitCode == 0;
+            return await IsTrustedReleaseAsync(app, dmgPath, expectedVersion, ct);
         }
         finally
         {
             if (attached) await RunAsync(Hdiutil, ["detach", mount, "-force"], CancellationToken.None);
             try { if (Directory.Exists(mount)) Directory.Delete(mount); } catch { /* best-effort */ }
         }
+    }
+
+    /// <summary>The trust gate applied to a mounted release.</summary>
+    private static async Task<bool> IsTrustedReleaseAsync(
+        string app, string dmgPath, string expectedVersion, CancellationToken ct)
+    {
+        // codesign -d -vvv → signed identity fields (writes to stderr).
+        var d = await RunAsync(Codesign, ["-d", "-vvv", app], ct);
+        var info = d.StdOut + "\n" + d.StdErr;
+        bool identityOk =
+            string.Equals(Match(info, @"^TeamIdentifier=(.+)$"), ExpectedTeamId, StringComparison.Ordinal)
+            && string.Equals(Match(info, @"^Identifier=(.+)$"), ExpectedBundleId, StringComparison.Ordinal)
+            && string.Equals(Path.GetFileName(Match(info, @"^Executable=(.+)$") ?? ""),
+                             ExpectedExecutable, StringComparison.Ordinal);
+
+        // Signature must verify, and Gatekeeper must accept (notarized Developer ID).
+        var verify = await RunAsync(Codesign, ["--verify", "--deep", "--strict", "--verbose=2", app], ct);
+        var spctl = await RunAsync(Spctl, ["--assess", "--type", "exec", "-vv", app], ct);
+
+        // Bind to the advertised version: CFBundleShortVersionString must equal it.
+        // The Info.plist is sealed by the (verified) signature, so this is
+        // tamper-evident.
+        bool versionOk = string.Equals(
+            await ReadShortVersionFromPlistAsync(Path.Combine(app, "Contents", "Info.plist"), ct),
+            expectedVersion, StringComparison.Ordinal);
+
+        // Defense in depth: the downloaded .dmg must itself be a signed, notarized
+        // image. Not `xcrun stapler validate`: xcrun only works with Xcode or the
+        // Command Line Tools installed, so on most Macs it failed and no update
+        // could ever be verified.
+        var image = await RunAsync(Spctl,
+            ["--assess", "--type", "open", "--context", "context:primary-signature", "-vv", dmgPath], ct);
+
+        // Gatekeeper accepts everything once a user turns it off, so its verdict
+        // can't be the only proof. codesign checks the certificate chain and
+        // notarization regardless. --check-notarization asks Apple,
+        // because the app inside the image has no stapled ticket of its own.
+        var imageRequirement = await RunAsync(Codesign,
+            ["--verify", "--strict", "--check-notarization", "--test-requirement", ReleaseRequirement, dmgPath], ct);
+        var appRequirement = await RunAsync(Codesign,
+            ["--verify", "--strict", "--check-notarization", "--test-requirement", ReleaseRequirement, app], ct);
+
+        return identityOk && verify.ExitCode == 0 && spctl.ExitCode == 0
+            && versionOk && image.ExitCode == 0
+            && appRequirement.ExitCode == 0 && imageRequirement.ExitCode == 0;
     }
 
     private static async Task<string?> ReadShortVersionFromPlistAsync(string plist, CancellationToken ct)
@@ -355,14 +390,15 @@ public sealed class UpdateService
         catch { return false; }
     }
 
-    /// <summary>Mount the (already-verified) DMG, stage the new app, write a detached
+    /// <summary>Mount the (verified, unchanged) DMG, stage the new app, write a detached
     /// helper that waits for us to exit, atomically swaps the bundle, and relaunches.
     /// Returns a failure (without quitting) if the install dir isn't writable.</summary>
-    public Task<UpdateOpResult> InstallAndRelaunchAsync(string dmgPath, CancellationToken ct)
-        => InstallAndRelaunchAsync(dmgPath, InstalledAppPathFrom(AppContext.BaseDirectory), ct);
+    public Task<UpdateOpResult> InstallAndRelaunchAsync(string dmgPath, string verifiedSha256, string expectedVersion, CancellationToken ct)
+        => InstallAndRelaunchAsync(dmgPath, verifiedSha256, expectedVersion, InstalledAppPathFrom(AppContext.BaseDirectory), ct);
 
     // installedAppPath is injectable for tests.
-    public async Task<UpdateOpResult> InstallAndRelaunchAsync(string dmgPath, string installedAppPath, CancellationToken ct)
+    public async Task<UpdateOpResult> InstallAndRelaunchAsync(
+        string dmgPath, string verifiedSha256, string expectedVersion, string installedAppPath, CancellationToken ct)
     {
         var parent = Path.GetDirectoryName(installedAppPath) ?? "/Applications";
         if (!DirWritable(parent))
@@ -376,6 +412,12 @@ public sealed class UpdateService
         bool attached = false, launched = false;
         try
         {
+            // The download was verified a while ago, possibly a long packaging run. Every
+            // check from here on works offline: the app can no longer be closed, so it
+            // must not end up waiting for a network.
+            if (await Sha256Async(dmgPath, ct) != verifiedSha256)
+                return UpdateOpResult.Fail(ChangedError);
+
             var att = await RunAsync(Hdiutil,
                 ["attach", "-nobrowse", "-readonly", "-mountpoint", mount, dmgPath], ct);
             if (att.ExitCode != 0) return UpdateOpResult.Fail("Couldn't mount the downloaded disk image.");
@@ -395,6 +437,13 @@ public sealed class UpdateService
             var dit = await RunAsync(Ditto, [src, stagedApp], ct);
             if (!(dit.ExitCode == 0)) return UpdateOpResult.Fail("Couldn't copy the new version out of the disk image.");
 
+            // Check the copy itself: it is what gets installed, and it sits in a folder
+            // other programs can write to.
+            var requirement = InstallRequirement(expectedVersion);
+            if (requirement is null || (await RunAsync(Codesign,
+                    ["--verify", "--deep", "--strict", "--test-requirement", requirement, stagedApp], ct)).ExitCode != 0)
+                return UpdateOpResult.Fail(ChangedError);
+
             var det = await RunAsync(Hdiutil, ["detach", mount, "-force"], ct);
             attached = det.ExitCode != 0;   // if detach failed, the finally retries
 
@@ -409,6 +458,7 @@ public sealed class UpdateService
             psi.ArgumentList.Add(stagedApp);        // $2
             psi.ArgumentList.Add(staged);           // $3
             psi.ArgumentList.Add(dmgPath);          // $4
+            psi.ArgumentList.Add(requirement);      // $5
             Process.Start(psi);
             launched = true;
             return UpdateOpResult.Ok("WrapTune will relaunch on the new version.");
@@ -425,11 +475,23 @@ public sealed class UpdateService
         }
     }
 
+    private const string ChangedError =
+        "The update changed after it was verified and was not installed. Open the release page to update manually.";
+
+    /// <summary>Hex SHA-256 of a file.</summary>
+    public static async Task<string> Sha256Async(string path, CancellationToken ct)
+    {
+        await using var fs = File.OpenRead(path);
+        return Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(fs, ct));
+    }
+
     /// <summary>The detached swap+relaunch script. Paths are passed as positional args
-    /// ($1=installed .app, $2=staged .app, $3=staged dir, $4=downloaded .dmg) so
+    /// ($1=installed .app, $2=staged .app, $3=staged dir, $4=downloaded .dmg,
+    /// $5=code requirement) so
     /// NOTHING is interpolated into the shell — only the integer pid is. Crash-safe:
     /// the old bundle is renamed aside before the new one moves in, with rollback on
-    /// failure.</summary>
+    /// failure. The new bundle's signature is checked in place first; if it fails, the
+    /// installed version is simply opened again.</summary>
     public static string BuildSwapScript(int pid)
     {
         var sb = new StringBuilder();
@@ -437,6 +499,7 @@ public sealed class UpdateService
         sb.AppendLine($"while kill -0 {pid} 2>/dev/null; do sleep 0.2; done");
         sb.AppendLine("/bin/rm -rf \"$1.new\" \"$1.old\"");
         sb.AppendLine("/usr/bin/ditto \"$2\" \"$1.new\" || exit 1");
+        sb.AppendLine("/usr/bin/codesign --verify --deep --strict --test-requirement \"$5\" \"$1.new\" || { /bin/rm -rf \"$1.new\" \"$3\" \"$4\"; /usr/bin/open \"$1\"; /bin/rm -f \"$0\"; exit 1; }");
         sb.AppendLine("if [ -e \"$1\" ]; then /bin/mv \"$1\" \"$1.old\"; fi");
         sb.AppendLine("if /bin/mv \"$1.new\" \"$1\"; then /bin/rm -rf \"$1.old\"; else [ -e \"$1.old\" ] && /bin/mv \"$1.old\" \"$1\"; exit 1; fi");
         sb.AppendLine("/bin/rm -rf \"$3\" \"$4\"");
