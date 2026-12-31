@@ -173,6 +173,52 @@ public sealed class PayloadSignerEndToEndTests
 
             await File.WriteAllBytesAsync(script, [.. "# Caf"u8, 0xE9, .. "\n"u8, .. signed]);   // Windows code page
             await Refused("turn signing off");
+
+            // A block that reads as base64 but isn't a signature.
+            await File.WriteAllTextAsync(script,
+                "x\r\n# SIG # Begin signature block\r\n# AAAA\r\n# SIG # End signature block\r\n");
+            await Refused("has a signature that can't be read");
+
+            // A signature block cut short.
+            await File.WriteAllBytesAsync(script, signed[..^200]);
+            await Refused("signature block that can't be read");
+
+            // Not signed at all, but in an encoding that can't be.
+            await File.WriteAllBytesAsync(script, [.. "# Caf"u8, 0xE9, .. "\n"u8]);
+            await Refused("isn't saved as UTF-8 or UTF-16");
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task A_script_that_cant_be_signed_stops_a_whole_folder_run_before_it_starts()
+    {
+        if (!await SigningTestEnv.HasOpenSslAsync()) return; // openssl not available — skip.
+        var dir = Directory.CreateTempSubdirectory("wt-sign-enc-").FullName;
+        try
+        {
+            var options = new SigningOptions
+            {
+                CertMode = CertMode.Pfx, PfxPath = await SigningTestEnv.CreateSelfSignedPfxAsync(dir),
+                Secret = SigningTestEnv.Password, SignAllSignableFiles = true,
+            };
+            var setup = Path.Combine(dir, "install.ps1");
+            await File.WriteAllTextAsync(setup, "Write-Host 'hi'\n");
+            await File.WriteAllBytesAsync(Path.Combine(dir, "zz.ps1"), [.. "# Caf"u8, 0xE9, .. "\n"u8]);
+
+            var r = await PayloadSigner.TryCreate(options, out _)!.SignAsync(dir, setup, options);
+
+            Assert.False(r.Success);
+            Assert.Contains("zz.ps1", r.Error);
+            Assert.Equal("Write-Host 'hi'\n", await File.ReadAllTextAsync(setup));
+
+            // macOS's own metadata file for a script isn't a script.
+            File.Move(Path.Combine(dir, "zz.ps1"), Path.Combine(dir, "._install.ps1"));
+            AssertSummary(await PayloadSigner.TryCreate(options, out _)!.SignAsync(dir, setup, options),
+                SetupSignature.Signed, 1);
         }
         finally
         {

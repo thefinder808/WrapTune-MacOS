@@ -1,3 +1,4 @@
+using System.Text;
 using EngineCertMode = MacSign.Signing.CertMode;
 using EngineOptions = MacSign.Signing.SigningOptions;
 using Outcome = MacSign.Signing.SignedFileOutcome;
@@ -69,6 +70,7 @@ public sealed class PayloadSigner
         // Before anything is signed: signing rewrites the payload in place, and with the
         // whole folder in scope the engine would only warn about the setup file.
         if (ExistingSignatureError(setupFile) is { } signatureError) return SignResult.Fail(signatureError);
+        if (UnsignableScriptError(sourceFolder, setupFile, options, ct) is { } scriptError) return SignResult.Fail(scriptError);
 
         // Resolve the Azure token up front (pasted token or Azure CLI) and hand it to
         // the engine explicitly. Never rely on the engine's DefaultAzureCredential
@@ -103,16 +105,84 @@ public sealed class PayloadSigner
 
         var report = MacSign.Signing.Verification.SignatureVerifier.Verify(setupFile);
         var name = Path.GetFileName(setupFile);
-        if (report.Altered || report.Broken || report.Misplaced)
-            return $"{name} has a signature that Windows will reject: " +
-                   (report.Altered ? "the file was changed after it was signed."
-                       : report.Misplaced ? "the signature isn't where Windows expects it."
-                       : "the signature itself is damaged.") +
-                   " Get a clean copy, or remove the signature with MacSign (github.com/thefinder808/macsign).";
-        return report.Error is { } reason
-            ? $"{name} has a signature that can't be checked here. {reason.TrimEnd('.')}. " +
-              "If you trust the file, turn signing off to package it as it is."
-            : null;
+        const string cleanCopy = " Get a clean copy, or remove the signature with MacSign (github.com/thefinder808/macsign).";
+        if (report.Altered)
+            return $"{name} has a signature that Windows will reject: the file was changed after it was signed." + cleanCopy;
+        if (report.Misplaced)
+            return $"{name} has a signature that isn't where Windows expects it, so the file may have been tampered with." + cleanCopy;
+        if (report.Broken)
+            return $"{name} has a signature that Windows will reject: the signature itself is damaged." + cleanCopy;
+        if (report is { IsSigned: true, Error: { } reason })
+            return IsScript(setupFile) && !TryReadScript(setupFile, out _)
+                ? $"{name} is already signed, but WrapTune can't check the signature of a script that isn't saved as " +
+                  "UTF-8 or UTF-16. If you trust the file, turn signing off to package it as it is. " +
+                  "Re-saving it would break the signature."
+                : $"{name} has a signature that can't be read. {reason}" + cleanCopy;
+        return report.Error is { } unread ? $"{name} couldn't be checked before signing. {unread}" : null;
+    }
+
+    /// <summary>
+    /// Why a script about to be signed can't be, or null. The engine finds this out one
+    /// file at a time, when others may already have been signed in place.
+    /// </summary>
+    internal static string? UnsignableScriptError(
+        string sourceFolder, string setupFile, SigningOptions options, CancellationToken ct)
+    {
+        try
+        {
+            IEnumerable<string> targets = options.SignAllSignableFiles && Directory.Exists(sourceFolder)
+                ? Directory.EnumerateFiles(sourceFolder, "*", SearchOption.AllDirectories)
+                : [setupFile];
+            foreach (var path in targets)
+            {
+                ct.ThrowIfCancellationRequested();
+                var name = Path.GetFileName(path);
+                // ._name files are macOS metadata: never signed, never packaged.
+                if (!IsScript(path) || name.StartsWith("._", StringComparison.Ordinal) || !File.Exists(path)) continue;
+
+                bool readable = TryReadScript(path, out var text);
+                bool hasBlock = text.Split('\n', '\r')
+                    .Any(l => l.StartsWith("# SIG # Begin signature block", StringComparison.Ordinal));
+                if (readable && !hasBlock) continue;   // unsigned, and can be signed
+                if (MacSign.Signing.Verification.SignatureVerifier.Verify(path).IsSigned) continue;
+
+                return readable
+                    ? $"{name} can't be signed: it contains a signature block that can't be read. " +
+                      "Get a clean copy, or remove the block first."
+                    : $"{name} can't be signed: it isn't saved as UTF-8 or UTF-16. Save it as UTF-8 with BOM first.";
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return "The files to sign couldn't be read. " + ex.Message;
+        }
+        return null;
+    }
+
+    private static bool IsScript(string path) =>
+        Path.GetExtension(path).Equals(".ps1", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Reads a script the way the engine does: by its byte-order mark, else as
+    /// UTF-8. False when it isn't valid in that encoding.</summary>
+    private static bool TryReadScript(string path, out string text)
+    {
+        var bytes = File.ReadAllBytes(path);
+        try
+        {
+            text = bytes switch
+            {
+                [0xFF, 0xFE, ..] => new UnicodeEncoding(false, false, true).GetString(bytes, 2, bytes.Length - 2),
+                [0xFE, 0xFF, ..] => new UnicodeEncoding(true, false, true).GetString(bytes, 2, bytes.Length - 2),
+                [0xEF, 0xBB, 0xBF, ..] => new UTF8Encoding(false, true).GetString(bytes, 3, bytes.Length - 3),
+                _ => new UTF8Encoding(false, true).GetString(bytes),
+            };
+            return true;
+        }
+        catch (DecoderFallbackException)
+        {
+            text = "";
+            return false;
+        }
     }
 
     internal static SignSummary Summarize(IReadOnlyList<MacSign.Signing.SignedFile> files, string setupFile)
