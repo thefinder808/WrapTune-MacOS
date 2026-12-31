@@ -184,13 +184,27 @@ public sealed class IntuneWinWriter : IIntuneWinPackager
             File.Move(partial, outputPath, request.Overwrite);
 
             log?.Report($"Created {outputPath}");
-            return PackageResult.Ok(outputPath);
+            var commands = TryGetCommands(sourceFolder, setupFile, msiInfo);
+            if (commands is not null)
+            {
+                log?.Report("Install command: " + commands.Install);
+                if (commands.Uninstall is not null) log?.Report("Uninstall command: " + commands.Uninstall);
+                if (commands.Note is not null) log?.Report("Note: " + commands.Note);
+            }
+            return PackageResult.Ok(outputPath, commands);
         }
         finally
         {
             try { File.Delete(partial); } catch { /* best-effort; already renamed on success */ }
             try { Directory.Delete(work, recursive: true); } catch { /* best-effort temp cleanup */ }
         }
+    }
+
+    /// <summary>The package is already written, so a problem here must not fail the run.</summary>
+    private static InstallCommands? TryGetCommands(string sourceFolder, string setupFile, MsiInfo? msi)
+    {
+        try { return InstallCommands.For(sourceFolder, setupFile, msi); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
     // ── Unfinished packages ─────────────────────────────────────────────────

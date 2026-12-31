@@ -58,6 +58,11 @@ nowhere in the chain.
 - **A receipt when it's done** — the package's name, size and location, with
   **Reveal in Finder** and **copy path**. Drag the file straight from the receipt
   into the Intune admin center's upload box.
+- **Install and uninstall commands, ready to paste into Intune** — on the receipt
+  after each package, and in the `wraptune pack` output. WrapTune knows MSIs,
+  PowerShell and batch scripts, PSAppDeployToolkit, and `.exe` installers made with
+  Inno Setup, NSIS or WiX Burn. When it can't tell a silent switch or how to
+  uninstall, it says so instead of guessing.
 - **Optional Authenticode code-signing** of the payload before wrapping — sign
   your `.exe`/`.msi`/`.ps1` from the Mac with a local cert (PFX or PKCS#11/HSM) or
   **Azure Artifact Signing** — formerly Trusted Signing. Signing runs in-process;

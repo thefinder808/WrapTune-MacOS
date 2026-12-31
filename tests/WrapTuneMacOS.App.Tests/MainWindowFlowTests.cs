@@ -31,6 +31,11 @@ public sealed class MainWindowFlowTests
         Assert.Contains("built in", w.FindControl<TextBlock>("TxtReceiptSummary")!.Text);
         Assert.Equal("setup.ps1", w.FindControl<TextBlock>("TxtReceiptSetup")!.Text);
         Assert.False(w.FindControl<Border>("RowReceiptMsi")!.IsVisible);   // not an .msi
+        Assert.EndsWith("-File \"setup.ps1\"", w.FindControl<TextBlock>("TxtReceiptInstall")!.Text);
+        Assert.True(w.FindControl<Border>("RowReceiptInstall")!.IsVisible);
+        // The package has no uninstall script: no made-up command, and a note saying why.
+        Assert.False(w.FindControl<Border>("RowReceiptUninstall")!.IsVisible);
+        Assert.Contains("uninstall.ps1", w.FindControl<TextBlock>("TxtReceiptCommandNote")!.Text);
         // A visible Package button after success invites an accidental
         // re-run — the success actions are Open output and ← new package.
         Assert.False(w.FindControl<Button>("BtnPackage")!.IsVisible);

@@ -86,6 +86,12 @@
         <Style Selector="Border.fieldRow.filled">
             <Setter Property="Height" Value="38"/>
         </Style>
+        <!-- Commands are shown whole, so these rows grow with their text. -->
+        <Style Selector="Border.fieldRow.command">
+            <Setter Property="Height" Value="NaN"/>
+            <Setter Property="MinHeight" Value="38"/>
+            <Setter Property="Padding" Value="16,8"/>
+        </Style>
         <!-- The row a drag is about to land on. -->
         <Style Selector="Border.fieldRow.dropTarget">
             <Setter Property="Background" Value="{DynamicResource AccentSoft}"/>
@@ -707,6 +713,35 @@
                                         <TextBlock x:Name="TxtReceiptMsi" Grid.Column="1" Classes="pathDisplay"
                                                    IsVisible="True" Margin="12,0,0,0"/>
                                     </Grid>
+                                </Border>
+                                <!-- For Intune's Program page. -->
+                                <Border x:Name="RowReceiptInstall" Classes="fieldRow filled command">
+                                    <Grid ColumnDefinitions="140,*,Auto" VerticalAlignment="Center">
+                                        <TextBlock Classes="fieldLabel" Text="Install command"/>
+                                        <TextBlock x:Name="TxtReceiptInstall" Grid.Column="1" Classes="pathDisplay"
+                                                   IsVisible="True" Margin="12,0" FontSize="11" TextWrapping="Wrap"
+                                                   TextAlignment="Left" HorizontalAlignment="Right"
+                                                   TextTrimming="None"/>
+                                        <Button x:Name="BtnCopyInstall" Grid.Column="2" Classes="browse" Content="copy"
+                                                AutomationProperties.Name="Copy the install command"
+                                                Click="BtnCopyInstall_Click"/>
+                                    </Grid>
+                                </Border>
+                                <Border x:Name="RowReceiptUninstall" Classes="fieldRow filled command">
+                                    <Grid ColumnDefinitions="140,*,Auto" VerticalAlignment="Center">
+                                        <TextBlock Classes="fieldLabel" Text="Uninstall command"/>
+                                        <TextBlock x:Name="TxtReceiptUninstall" Grid.Column="1" Classes="pathDisplay"
+                                                   IsVisible="True" Margin="12,0" FontSize="11" TextWrapping="Wrap"
+                                                   TextAlignment="Left" HorizontalAlignment="Right"
+                                                   TextTrimming="None"/>
+                                        <Button x:Name="BtnCopyUninstall" Grid.Column="2" Classes="browse" Content="copy"
+                                                AutomationProperties.Name="Copy the uninstall command"
+                                                Click="BtnCopyUninstall_Click"/>
+                                    </Grid>
+                                </Border>
+                                <Border x:Name="RowReceiptCommandNote" Classes="fieldRow filled command">
+                                    <TextBlock x:Name="TxtReceiptCommandNote" Classes="monoHint" TextWrapping="Wrap"
+                                               VerticalAlignment="Center" HorizontalAlignment="Left"/>
                                 </Border>
                             </StackPanel>
                         </Border>
