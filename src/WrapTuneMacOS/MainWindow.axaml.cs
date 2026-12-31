@@ -880,11 +880,11 @@ public partial class MainWindow : Window
         try
         {
             var options = signing ? BuildSigningOptions() : null;   // reads controls — must stay on the UI thread
-            var (outputPath, runError, failedStage) = await SignAndPackageAsync(
+            var (outputPath, runError, failedStage, commands) = await SignAndPackageAsync(
                 source, setup, output, NullIfBlank(TxtOutputName.Text), options,
                 ChkOverwrite.IsChecked == true, progress, _cts.Token);
 
-            if (outputPath is not null) CompleteRun(outputPath);
+            if (outputPath is not null) CompleteRun(outputPath, commands);
             else FailRun(failedStage, runError!);
         }
         catch (OperationCanceledException)
@@ -910,7 +910,7 @@ public partial class MainWindow : Window
     /// <summary>One package, start to finish: sign the payload if asked, then
     /// wrap it. Shared by the single run and each item of a batch. Returns the
     /// package's path, or the error and the stage it happened in.</summary>
-    private async Task<(string? OutputPath, string? Error, PackageStage FailedStage)> SignAndPackageAsync(
+    private async Task<(string? OutputPath, string? Error, PackageStage FailedStage, InstallCommands? Commands)> SignAndPackageAsync(
         string source, string setup, string output, string? outputName, SigningOptions? signing,
         bool overwrite, IProgress<string> progress, CancellationToken ct)
     {
@@ -918,7 +918,7 @@ public partial class MainWindow : Window
         // that first: signing below rewrites the payload in place, and it
         // shouldn't be changed for a run that is going to be refused.
         if (IntuneWinWriter.ExistingOutputError(output, outputName, setup, overwrite) is { } existsError)
-            return (null, existsError, _activeStage ?? PackageStage.Assemble);
+            return (null, existsError, _activeStage ?? PackageStage.Assemble, null);
 
         // Signing runs BEFORE wrapping (in place); the app drives its stage
         // row directly since the engine's log lines aren't prefix-stable.
@@ -937,15 +937,15 @@ public partial class MainWindow : Window
                 return await signer.SignAsync(source, setup, signing, progress, ct);
             });
 
-            if (!signed.Success) return (null, signed.Error!, PackageStage.Sign);
+            if (!signed.Success) return (null, signed.Error!, PackageStage.Sign, null);
             SetStageDone(PackageStage.Sign, PackagingFlow.SignStageDetail(CurrentCertMode(), TxtPfxPath.Text));
         }
 
         var result = await _packager.PackageAsync(
             new PackageRequest(source, setup, output, overwrite, outputName), progress, ct);
         return result.Success
-            ? (result.OutputPath, null, PackageStage.Assemble)
-            : (null, result.Error!, _activeStage ?? PackageStage.Assemble);
+            ? (result.OutputPath, null, PackageStage.Assemble, result.Commands)
+            : (null, result.Error!, _activeStage ?? PackageStage.Assemble, null);
     }
 
     /// <summary>Packages every queued folder in turn, with the same output
@@ -982,7 +982,7 @@ public partial class MainWindow : Window
 
                 try
                 {
-                    var (outputPath, error, _) = await SignAndPackageAsync(
+                    var (outputPath, error, _, _) = await SignAndPackageAsync(
                         item.Folder, setup, output, item.OutputName, options, overwrite, progress, _cts.Token);
                     results.Add(new QueueResult(item, outputPath, error));
                     if (error is not null) AppendOutput("ERROR  " + error);
@@ -1313,7 +1313,7 @@ public partial class MainWindow : Window
         UpdateProgressUi();
     }
 
-    private void CompleteRun(string outputPath)
+    private void CompleteRun(string outputPath, InstallCommands? commands)
     {
         foreach (var s in _stageRows.Keys.ToList())
             SetStageState(s, StageState.Done);
@@ -1328,7 +1328,7 @@ public partial class MainWindow : Window
         _lastOutputPath = outputPath;
         TxtBreadcrumb.Text =
             $"{Path.GetFileName(outputPath)}  ·  in {Abbreviate(Path.GetDirectoryName(outputPath) ?? "")}";
-        ShowReceipt(outputPath);
+        ShowReceipt(outputPath, commands);
 
         _running = false;
         StopRunTimers();
@@ -1343,7 +1343,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Swaps the strip and progress hero for the receipt card.</summary>
-    private void ShowReceipt(string outputPath)
+    private void ShowReceipt(string outputPath, InstallCommands? commands)
     {
         long size = 0;
         try { size = new FileInfo(outputPath).Length; } catch { /* shown as 0 B rather than failing a finished run */ }
@@ -1356,6 +1356,12 @@ public partial class MainWindow : Window
         RowReceiptMsi.IsVisible = RowMsi.IsVisible;
         TxtReceiptMsi.Text = TxtMsiReadout.Text;
         ToolTip.SetTip(TxtReceiptLocation, outputPath);
+        RowReceiptInstall.IsVisible = commands is not null;
+        TxtReceiptInstall.Text = commands?.Install;
+        RowReceiptUninstall.IsVisible = commands?.Uninstall is not null;
+        TxtReceiptUninstall.Text = commands?.Uninstall;
+        RowReceiptCommandNote.IsVisible = commands?.Note is not null;
+        TxtReceiptCommandNote.Text = commands?.Note;
 
         BreadcrumbCard.IsVisible = false;
         RunHero.IsVisible = false;
@@ -1380,13 +1386,22 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void BtnCopyPath_Click(object? sender, RoutedEventArgs e)
+    private void BtnCopyPath_Click(object? sender, RoutedEventArgs e) =>
+        _ = CopyAsync(_lastOutputPath, "path copied");
+
+    private void BtnCopyInstall_Click(object? sender, RoutedEventArgs e) =>
+        _ = CopyAsync(TxtReceiptInstall.Text, "install command copied");
+
+    private void BtnCopyUninstall_Click(object? sender, RoutedEventArgs e) =>
+        _ = CopyAsync(TxtReceiptUninstall.Text, "uninstall command copied");
+
+    private async Task CopyAsync(string? text, string done)
     {
-        if (_lastOutputPath is null || Clipboard is not { } clipboard) return;
+        if (string.IsNullOrEmpty(text) || Clipboard is not { } clipboard) return;
         try
         {
-            await clipboard.SetTextAsync(_lastOutputPath);
-            SetStatus("path copied", "Success");
+            await clipboard.SetTextAsync(text);
+            SetStatus(done, "Success");
         }
         catch
         {
