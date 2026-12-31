@@ -14,13 +14,13 @@ git push origin v1.0.0
 1. runs the tests,
 2. publishes self-contained `osx-arm64` **and** `osx-x64` builds,
 3. assembles each into a `WrapTune MacOS.app`,
-4. **signs + notarizes** them (only if the secrets below exist — otherwise it
-   produces an *unsigned* `.dmg` so the pipeline still works pre-enrollment),
-5. builds a `.dmg` per arch and attaches both to a GitHub Release for the tag.
+4. **signs + notarizes** them and builds a `.dmg` per arch,
+5. checks each `.dmg` with the in-app updater's own verification, and
+6. attaches both to a GitHub Release for the tag.
 
-Until the signing secrets are added, releases are **unsigned** — they run, but
-Gatekeeper warns on first launch. Add the secrets to flip on signing; no code
-changes needed.
+The job stops at the start if any of the secrets below is missing, or if it was
+started from anything but a `v*` tag, so an unsigned build is never published.
+For an unsigned build, run `build-macos.sh` locally.
 
 ## One-time Apple setup
 

@@ -116,6 +116,29 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
+    public async Task Pack_rejects_a_setup_file_outside_the_source_before_it_touches_signing()
+    {
+        var setup = Path.Combine(_root, "elsewhere.ps1");
+        File.WriteAllText(setup, "Write-Host hi");
+
+        var r = await RunAsync("pack", "-c", _src, "-s", setup, "-o", _out,
+            "--pfx", Path.Combine(_root, "no-such.pfx"));
+
+        Assert.Equal(1, r.Exit);
+        Assert.Contains("inside the source folder", r.Err);
+        Assert.Equal("Write-Host hi", File.ReadAllText(setup));
+    }
+
+    [Fact]
+    public async Task Pack_with_a_blank_setup_file_fails_cleanly()
+    {
+        var r = await RunAsync("pack", "-c", _src, "-s", "", "-o", _out);
+
+        Assert.Equal(1, r.Exit);
+        Assert.Contains("Setup file", r.Err);
+    }
+
+    [Fact]
     public async Task Official_tool_style_flags_without_a_subcommand_mean_pack()
     {
         var r = await RunAsync("-c", _src, "-s", Path.Combine(_src, "setup.ps1"), "-o", _out);
@@ -195,6 +218,51 @@ public sealed class CliTests : IDisposable
         Assert.True(File.Exists(dest));
         using var zip = System.IO.Compression.ZipFile.OpenRead(dest);
         Assert.NotNull(zip.GetEntry("setup.ps1"));
+    }
+
+    // ── damaged packages ────────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData("inspect", "malformed")]
+    [InlineData("extract", "malformed")]
+    [InlineData("inspect", "oversized")]
+    [InlineData("extract", "oversized")]
+    [InlineData("inspect", "not-a-zip")]
+    [InlineData("extract", "not-a-zip")]
+    public async Task Damaged_packages_are_refused_with_a_message(string command, string damage)
+    {
+        var bad = Path.Combine(_root, "bad.intunewin");
+        if (damage == "not-a-zip") File.WriteAllText(bad, "hello");
+        else
+        {
+            using var zip = System.IO.Compression.ZipFile.Open(bad, System.IO.Compression.ZipArchiveMode.Create);
+            zip.CreateEntry("IntuneWinPackage/Contents/IntunePackage.intunewin");
+            using var s = zip.CreateEntry("IntuneWinPackage/Metadata/Detection.xml").Open();
+            s.Write(damage == "malformed"
+                ? "<ApplicationInfo><oops"u8.ToArray()
+                : new byte[8 * 1024 * 1024]);   // compresses to a few KB
+        }
+
+        var r = await RunAsync(command, bad, "-o", _out);
+
+        Assert.Equal(2, r.Exit);
+        Assert.Contains("not a readable .intunewin", r.Err);
+        if (damage == "oversized") Assert.Contains("too large", r.Err);
+        Assert.Empty(Directory.EnumerateFiles(_out));
+    }
+
+    [Fact]
+    public async Task An_unwritable_output_is_an_error_not_a_crash()
+    {
+        await RunAsync("pack", "-c", _src, "-s", Path.Combine(_src, "setup.ps1"), "-o", _out);
+        var file = Path.Combine(_root, "a-file");
+        File.WriteAllText(file, "");
+
+        // The output "folder" is a file, so creating it fails.
+        var r = await RunAsync("extract", PackagePath, "-o", file);
+
+        Assert.Equal(1, r.Exit);
+        Assert.StartsWith("error:", r.Err);
     }
 
     // ── shared plumbing ─────────────────────────────────────────────────────

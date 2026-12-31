@@ -72,6 +72,13 @@ internal static class Cli
             stderr.WriteLine("Cancelled.");
             return 1;
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Unreadable input, unwritable output, full disk: an ordinary failure,
+            // not a crash with a stack trace.
+            stderr.WriteLine("error: " + ex.Message);
+            return 1;
+        }
     }
 
     // ── pack ────────────────────────────────────────────────────────────────
@@ -87,8 +94,14 @@ internal static class Cli
         var progress = quiet ? null : new LineWriter(stdout);
 
         // Checked here, not left to the engine: signing rewrites the payload
-        // in place, so a name or an existing output the engine will refuse
-        // must stop the run first.
+        // in place, so a setup file, name or existing output the engine will
+        // refuse must stop the run first.
+        if (!string.IsNullOrWhiteSpace(source) && !string.IsNullOrWhiteSpace(setup) &&
+            !IntuneWinWriter.IsInsideFolder(source, setup))
+        {
+            stderr.WriteLine("error: " + IntuneWinWriter.SetupOutsideSourceError);
+            return 1;
+        }
         var name = opts.GetValueOrDefault("--name");
         if (IntuneWinWriter.OutputNameError(name) is { } nameError)
         {
@@ -135,7 +148,7 @@ internal static class Cli
     private static int Inspect(string[] args, TextWriter stdout)
     {
         var path = SinglePackageArg(args);
-        var i = TryInspect(path);
+        var i = ReadPackage(() => PackageInspector.Inspect(path));
 
         var d = i.Detection;
         stdout.WriteLine($"Package      : {path}");
@@ -182,7 +195,7 @@ internal static class Cli
         }
         Directory.CreateDirectory(outDir);
 
-        var r = PackageInspector.ExtractPayloadZip(package, dest);
+        var r = ReadPackage(() => PackageInspector.ExtractPayloadZip(package, dest));
         if (!r.MacValid)
         {
             // Verify-then-decrypt: nothing was written.
@@ -284,9 +297,11 @@ internal static class Cli
         return positionals[0];
     }
 
-    private static PackageInspection TryInspect(string path)
+    /// <summary>Runs a read of a package that may be damaged or not a package at
+    /// all, turning "can't make sense of this file" into a usage error.</summary>
+    private static T ReadPackage<T>(Func<T> read)
     {
-        try { return PackageInspector.Inspect(path); }
+        try { return read(); }
         catch (Exception ex) when (ex is FormatException or InvalidDataException)
         {
             throw new CliUsageException($"not a readable .intunewin: {ex.Message}");

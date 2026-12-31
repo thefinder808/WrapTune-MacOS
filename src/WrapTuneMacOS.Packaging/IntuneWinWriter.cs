@@ -104,6 +104,12 @@ public sealed class IntuneWinWriter : IIntuneWinPackager
         var innerZip = Path.Combine(work, "inner.zip");
         var encrypted = Path.Combine(work, "encrypted.bin");
 
+        // The package is assembled under this name, next to its destination so the
+        // final rename stays on one volume, and only takes the real name once it is
+        // complete.
+        var partial = Path.Combine(Path.GetDirectoryName(outputPath)!,
+            $".wraptune-{Guid.NewGuid():N}.partial");
+
         try
         {
             ct.ThrowIfCancellationRequested();
@@ -164,9 +170,7 @@ public sealed class IntuneWinWriter : IIntuneWinPackager
             // ── 9. Assemble the outer OPC zip ──────────────────────────────
             log?.Report("Assembling package…");
             ct.ThrowIfCancellationRequested();
-            if (File.Exists(outputPath))
-                File.Delete(outputPath);
-            using (var zip = ZipFile.Open(outputPath, ZipArchiveMode.Create))
+            using (var zip = ZipFile.Open(partial, ZipArchiveMode.Create))
             {
                 zip.CreateEntryFromFile(encrypted, ContentsEntry, CompressionLevel.NoCompression);
                 var meta = zip.CreateEntry(MetadataEntry, CompressionLevel.Optimal);
@@ -174,11 +178,16 @@ public sealed class IntuneWinWriter : IIntuneWinPackager
                 s.Write(detectionBytes, 0, detectionBytes.Length);
             }
 
+            // Atomic replace: a run that fails (a full disk, say) leaves the
+            // previous package exactly as it was, never a truncated one.
+            File.Move(partial, outputPath, request.Overwrite);
+
             log?.Report($"Created {outputPath}");
             return PackageResult.Ok(outputPath);
         }
         finally
         {
+            try { File.Delete(partial); } catch { /* best-effort; already renamed on success */ }
             try { Directory.Delete(work, recursive: true); } catch { /* best-effort temp cleanup */ }
         }
     }

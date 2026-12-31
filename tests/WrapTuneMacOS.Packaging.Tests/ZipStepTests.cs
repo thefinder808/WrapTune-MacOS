@@ -175,6 +175,35 @@ public sealed class ZipStepTests
         Assert.Empty(Directory.EnumerateFiles(ws.Output));
     }
 
+    [Fact]
+    public async Task A_run_that_fails_while_assembling_keeps_the_previous_package()
+    {
+        using var ws = new TestWorkspace();
+        // An unusual size, so the encrypted scratch file is recognizable among
+        // those of tests running in parallel.
+        ws.AddSourceFile("setup.exe", RandomNumberGenerator.GetBytes(1_234_567));
+        var first = await new IntuneWinWriter().PackageAsync(Request(ws));
+        Assert.True(first.Success, first.Error);
+        var before = File.ReadAllBytes(first.OutputPath!);
+
+        // Take the encrypted payload away just before it is copied into the
+        // package: a stand-in for a disk that fills up at that point.
+        var log = new Lines(line =>
+        {
+            if (!line.StartsWith("Assembling", StringComparison.Ordinal)) return;
+            foreach (var dir in Directory.EnumerateDirectories(Path.GetTempPath(), "wraptune-*"))
+            {
+                var scratch = new FileInfo(Path.Combine(dir, "encrypted.bin"));
+                if (scratch.Exists && scratch.Length is > 1_234_567 and < 1_236_567) scratch.Delete();
+            }
+        });
+        var second = await new IntuneWinWriter().PackageAsync(Request(ws), log);
+
+        Assert.False(second.Success);
+        Assert.Equal(before, File.ReadAllBytes(first.OutputPath!));
+        Assert.Equal(first.OutputPath, Assert.Single(Directory.EnumerateFiles(ws.Output)));   // no partial left
+    }
+
     // ── Output name ─────────────────────────────────────────────────────────
 
     [Fact]

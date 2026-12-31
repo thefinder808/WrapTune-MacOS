@@ -37,6 +37,10 @@ public static class IntuneWinReader
     private const int IvBytes = 16;
     private const int MacBytes = 32;
 
+    /// <summary>Ceiling on the decompressed Detection.xml. Real ones are a few KB;
+    /// without a limit a tiny crafted package can expand to gigabytes in memory.</summary>
+    internal const int MaxDetectionXmlBytes = 1024 * 1024;
+
     /// <summary>
     /// Decrypt a package's payload to <paramref name="destZipPath"/>, streaming
     /// throughout — memory stays O(buffer) even for multi-GB packages. The content
@@ -163,7 +167,15 @@ public static class IntuneWinReader
     {
         using var s = entry.Open();
         using var ms = new MemoryStream();
-        s.CopyTo(ms);
+        var buffer = new byte[81920];
+        int n;
+        // Counts what actually comes out: the size in the zip header is only a claim.
+        while ((n = s.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            if (ms.Length + n > MaxDetectionXmlBytes)
+                throw new FormatException("Detection.xml is too large to be genuine.");
+            ms.Write(buffer, 0, n);
+        }
         return ms.ToArray();
     }
 }

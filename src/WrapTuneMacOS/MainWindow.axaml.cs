@@ -1832,7 +1832,7 @@ public partial class MainWindow : Window
                 var latest = AppSettings.Update(x => x.LastUpdateCheckUtc = DateTime.UtcNow.ToString("o"));
 
                 if (r.UpdateAvailable && r.Info is not null && r.Info.Version != latest.SkippedUpdateVersion)
-                    Dispatcher.UIThread.Post(() => new UpdateWindow(r.Info, _updates).Show(this));
+                    Dispatcher.UIThread.Post(() => new UpdateWindow(r.Info, _updates, () => _running).Show(this));
             }
             catch { /* background only */ }
         });
@@ -1849,7 +1849,7 @@ public partial class MainWindow : Window
         {
             // A manual check overrides a previously skipped version on purpose —
             // the user is explicitly asking.
-            new UpdateWindow(r.Info, _updates).Show(this);
+            new UpdateWindow(r.Info, _updates, () => _running).Show(this);
             SetStatus($"Update {r.Info.Version} available.", null);
         }
         else if (r.Error is not null)

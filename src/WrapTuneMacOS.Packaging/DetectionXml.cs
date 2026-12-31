@@ -106,10 +106,24 @@ public sealed class DetectionXml
         new XElement("MsiContainsSystemFolders", m.MsiContainsSystemFolders),
         new XElement("MsiPublisher", m.MsiPublisher));
 
-    /// <summary>Parse a Detection.xml document (used by the reader / round-trip verifier).</summary>
+    /// <summary>Parse a Detection.xml document (used by the reader / round-trip verifier).
+    /// Anything unusable — malformed XML, a DTD, an out-of-range number — is a
+    /// <see cref="FormatException"/>, so callers have one failure to handle.</summary>
     public static DetectionXml Parse(byte[] xml)
     {
-        var doc = XDocument.Load(new MemoryStream(xml));
+        try { return ParseCore(xml); }
+        catch (Exception ex) when (ex is XmlException or OverflowException)
+        {
+            throw new FormatException("Detection.xml is malformed: " + ex.Message, ex);
+        }
+    }
+
+    private static DetectionXml ParseCore(byte[] xml)
+    {
+        // The file may come from anywhere, and genuine ones never carry a DTD.
+        using var reader = XmlReader.Create(new MemoryStream(xml),
+            new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+        var doc = XDocument.Load(reader);
         var root = doc.Root ?? throw new FormatException("Detection.xml has no root element.");
         var enc = root.Element("EncryptionInfo")
             ?? throw new FormatException("Detection.xml is missing EncryptionInfo.");

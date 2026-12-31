@@ -102,6 +102,51 @@ public sealed class UpdateServiceTests
         Assert.NotNull(w.FindControl<Button>("BtnReleasePage"));
     }
 
+    [AvaloniaFact]
+    public async Task UpdateWindow_waits_for_a_run_to_finish_before_installing()
+    {
+        var info = new UpdateInfo("9.9.9", "", "", "x.dmg", "https://example.test/x.dmg");
+        var busy = true;
+        var w = new UpdateWindow(info, new UpdateService(), () => busy);
+        w.Show();
+
+        var wait = w.WaitUntilIdleAsync(CancellationToken.None);
+        await Task.Delay(400);
+        Assert.False(wait.IsCompleted);
+        Assert.Contains("Waiting for packaging", w.FindControl<TextBlock>("TxtUpdStatus")!.Text);
+
+        busy = false;
+        await wait.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [AvaloniaFact]
+    public async Task UpdateWindow_can_be_dismissed_while_it_waits_for_a_run()
+    {
+        var info = new UpdateInfo("9.9.9", "", "", "x.dmg", "https://example.test/x.dmg");
+        var w = new UpdateWindow(info, new UpdateService(), () => true);
+        using var cts = new CancellationTokenSource();
+
+        var wait = w.WaitUntilIdleAsync(cts.Token);
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait);
+    }
+
+    /// <summary>Runs the real trust gate on a real signed DMG. macOS only, and only
+    /// when pointed at one: the release workflow does that with each DMG it is about
+    /// to publish, so a release the updater would refuse never ships.</summary>
+    [Fact]
+    public async Task VerifyAsync_accepts_a_genuine_release()
+    {
+        var dmg = Environment.GetEnvironmentVariable("WRAPTUNE_TEST_DMG");
+        var version = Environment.GetEnvironmentVariable("WRAPTUNE_TEST_DMG_VERSION");
+        if (string.IsNullOrEmpty(dmg) || string.IsNullOrEmpty(version)) return;
+
+        var svc = new UpdateService();
+        Assert.True(await svc.VerifyAsync(dmg, version, CancellationToken.None));
+        Assert.False(await svc.VerifyAsync(dmg, version + ".1", CancellationToken.None));   // not the advertised version
+    }
+
     [Fact]
     public async Task DownloadAsync_propagates_cancellation_instead_of_reporting_failure()
     {
