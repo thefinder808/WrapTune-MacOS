@@ -89,6 +89,7 @@ public partial class UpdateWindow : Window
             // Point of no return: the detached swap helper is about to launch, so
             // closing the window must no longer cancel anything. Set in the same UI turn
             // as the check above; from here the main window won't start a run.
+            _cts.Token.ThrowIfCancellationRequested();   // closed while the last check was finishing
             _swapping = true;
             SetStatus("Installing…");
             var r = await _service.InstallAndRelaunchAsync(

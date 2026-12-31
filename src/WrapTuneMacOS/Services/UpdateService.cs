@@ -57,6 +57,13 @@ public sealed class UpdateService
         " and certificate leaf[field.1.2.840.113635.100.6.1.13]" +  // Developer ID Application
         " and certificate leaf[subject.OU] = \"" + ExpectedTeamId + "\"";
 
+    /// <summary>Exactly this app in exactly this version, signed by us. Unlike "notarized",
+    /// it can be checked offline. Null when the version isn't one we would publish.</summary>
+    public static string? InstallRequirement(string version) =>
+        Regex.IsMatch(version, @"\A[0-9]+(\.[0-9]+)*\z")
+            ? $"{SignerRequirement} and identifier \"{ExpectedBundleId}\" and info[CFBundleShortVersionString] = \"{version}\""
+            : null;
+
     /// <summary>What a downloaded release must satisfy: our signature, and notarized.</summary>
     public const string ReleaseRequirement = SignerRequirement + " and notarized";
 
@@ -432,10 +439,9 @@ public sealed class UpdateService
 
             // Check the copy itself: it is what gets installed, and it sits in a folder
             // other programs can write to.
-            var signature = await RunAsync(Codesign,
-                ["--verify", "--deep", "--strict", "--test-requirement", SignerRequirement, stagedApp], ct);
-            var stagedVersion = await ReadShortVersionFromPlistAsync(Path.Combine(stagedApp, "Contents", "Info.plist"), ct);
-            if (signature.ExitCode != 0 || stagedVersion != expectedVersion)
+            var requirement = InstallRequirement(expectedVersion);
+            if (requirement is null || (await RunAsync(Codesign,
+                    ["--verify", "--deep", "--strict", "--test-requirement", requirement, stagedApp], ct)).ExitCode != 0)
                 return UpdateOpResult.Fail(ChangedError);
 
             var det = await RunAsync(Hdiutil, ["detach", mount, "-force"], ct);
@@ -452,7 +458,7 @@ public sealed class UpdateService
             psi.ArgumentList.Add(stagedApp);        // $2
             psi.ArgumentList.Add(staged);           // $3
             psi.ArgumentList.Add(dmgPath);          // $4
-            psi.ArgumentList.Add(SignerRequirement); // $5
+            psi.ArgumentList.Add(requirement);      // $5
             Process.Start(psi);
             launched = true;
             return UpdateOpResult.Ok("WrapTune will relaunch on the new version.");
@@ -481,7 +487,7 @@ public sealed class UpdateService
 
     /// <summary>The detached swap+relaunch script. Paths are passed as positional args
     /// ($1=installed .app, $2=staged .app, $3=staged dir, $4=downloaded .dmg,
-    /// $5=signing requirement) so
+    /// $5=code requirement) so
     /// NOTHING is interpolated into the shell — only the integer pid is. Crash-safe:
     /// the old bundle is renamed aside before the new one moves in, with rollback on
     /// failure. The new bundle's signature is checked in place first; if it fails, the

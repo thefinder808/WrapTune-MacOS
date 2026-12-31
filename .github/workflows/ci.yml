@@ -91,4 +91,5 @@ jobs:
           sleep 3; ls -la "$D/inst"
           echo "INSTALLED: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$D/inst/WrapTune.app/Contents/Info.plist")"
           codesign --verify --deep --strict "$D/inst/WrapTune.app" && echo "INSTALLED SIGNATURE: ok"
+          for v in 2.1.1 2.1.0; do codesign --verify --test-requirement "=identifier \"com.thefinder808.WrapTuneMacOS\" and info[CFBundleShortVersionString] = \"$v\"" "$D/inst/WrapTune.app" && echo "REQUIRE $v: accepted" || echo "REQUIRE $v: refused"; done
           pgrep -fl WrapTuneMacOS || echo "NOT RUNNING"

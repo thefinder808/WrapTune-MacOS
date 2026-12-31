@@ -149,6 +149,13 @@ public sealed class UpdateServiceTests
         Assert.Equal("9.9.10", Assert.IsType<UpdateWindow>(Assert.Single(main.OwnedWindows)).Version);
     }
 
+    [Theory]
+    [InlineData("2.1.1", true)]
+    [InlineData("2.1.1\" or anchor apple", false)]
+    [InlineData("", false)]
+    public void Install_requirement_only_accepts_plain_versions(string version, bool ok)
+        => Assert.Equal(ok, UpdateService.InstallRequirement(version) is not null);
+
     [Fact]
     public async Task A_download_changed_after_verification_is_not_installed()
     {
