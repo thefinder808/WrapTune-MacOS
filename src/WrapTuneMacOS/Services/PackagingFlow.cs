@@ -287,14 +287,46 @@ public static class PackagingFlow
             : DropKind.SetupFile;
     }
 
-    /// <summary>Detail line for the completed Sign stage — mode-specific, so an
-    /// Azure run never shows a stale PFX filename.</summary>
-    public static string SignStageDetail(CertMode mode, string? pfxPath) => mode switch
+    /// <summary>Detail line for the completed Sign stage: which credential signed, or
+    /// that nothing needed it. Mode-specific, so an Azure run never shows a stale PFX
+    /// filename.</summary>
+    public static string SignStageDetail(CertMode mode, string? pfxPath, SignSummary result)
     {
-        CertMode.Pkcs11 => "hsm · timestamped",
-        CertMode.TrustedSigning => "azure · timestamped",
-        _ => $"{Path.GetFileName(pfxPath ?? "")} · timestamped",
-    };
+        if (result.SignedCount == 0) return "nothing to sign";
+        var credential = mode switch
+        {
+            CertMode.Pkcs11 => "hsm",
+            CertMode.TrustedSigning => "azure",
+            _ => Path.GetFileName(pfxPath ?? ""),
+        };
+        return $"{credential} · {(result.Timestamped ? "timestamped" : "no timestamp")}";
+    }
+
+    /// <summary>The chip and receipt line saying how the payload is signed. It leads with
+    /// the setup file, the one Windows checks when the installer starts.</summary>
+    public static string SignedLabel(CertMode mode, SignSummary result)
+    {
+        var by = mode switch
+        {
+            CertMode.Pkcs11 => "hsm",
+            CertMode.TrustedSigning => "azure",
+            _ => "pfx",
+        };
+        int n = result.SignedCount;
+        var label = result.Setup switch
+        {
+            SetupSignature.Signed => $"signed · {by}",
+            SetupSignature.AlreadySigned => "already signed",
+            _ when n == 0 => "not signed",
+            _ => $"{n} file{(n == 1 ? "" : "s")} signed · {by}",
+        };
+        if (n > 0 && result.Setup == SetupSignature.AlreadySigned)
+            label += $" · {n} other{(n == 1 ? "" : "s")} signed";
+        if (n > 0 && !result.Timestamped) label += " · no timestamp";
+
+        int others = result.Unconfirmed.Count;
+        return others > 0 ? $"{label} · {others} not confirmed" : label;
+    }
 
     /// <summary>Bar fraction: completed stages plus progress inside the active
     /// one, out of the visible stage count.</summary>

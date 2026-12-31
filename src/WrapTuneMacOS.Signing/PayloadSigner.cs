@@ -1,5 +1,6 @@
 using EngineCertMode = MacSign.Signing.CertMode;
 using EngineOptions = MacSign.Signing.SigningOptions;
+using Outcome = MacSign.Signing.SignedFileOutcome;
 using EngineSigner = MacSign.Signing.AuthenticodeSigner;
 
 namespace WrapTuneMacOS.Signing;
@@ -65,6 +66,10 @@ public sealed class PayloadSigner
         string sourceFolder, string setupFile, SigningOptions options,
         IProgress<string>? log = null, CancellationToken ct = default)
     {
+        // Before anything is signed: signing rewrites the payload in place, and with the
+        // whole folder in scope the engine would only warn about the setup file.
+        if (ExistingSignatureError(setupFile) is { } signatureError) return SignResult.Fail(signatureError);
+
         // Resolve the Azure token up front (pasted token or Azure CLI) and hand it to
         // the engine explicitly. Never rely on the engine's DefaultAzureCredential
         // fallback: launched from Finder/Dock the app only has the minimal launchd
@@ -83,8 +88,52 @@ public sealed class PayloadSigner
 
         var result = await signer.SignAsync(sourceFolder, setupFile, engineOptions, log, ct);
         return result.Success
-            ? SignResult.Ok()
+            ? SignResult.Ok() with { Summary = Summarize(result.Files, setupFile) }
             : SignResult.Fail(WithRbacHint(options.CertMode, result.Error!));
+    }
+
+    /// <summary>
+    /// Why the setup file's existing signature rules out signing, or null when it has none
+    /// or a good one. An older signature that uses SHA-1 counts as good: it can't be
+    /// recomputed, but nothing speaks against it either.
+    /// </summary>
+    internal static string? ExistingSignatureError(string setupFile)
+    {
+        if (!SignableExtensions.IsSignable(setupFile) || !File.Exists(setupFile)) return null;
+
+        var report = MacSign.Signing.Verification.SignatureVerifier.Verify(setupFile);
+        var name = Path.GetFileName(setupFile);
+        if (report.Altered || report.Broken || report.Misplaced)
+            return $"{name} has a signature that Windows will reject: " +
+                   (report.Altered ? "the file was changed after it was signed."
+                       : report.Misplaced ? "the signature isn't where Windows expects it."
+                       : "the signature itself is damaged.") +
+                   " Get a clean copy, or remove the signature with MacSign (github.com/thefinder808/macsign).";
+        return report.Error is { } reason
+            ? $"{name} has a signature that can't be checked here. {reason.TrimEnd('.')}. " +
+              "If you trust the file, turn signing off to package it as it is."
+            : null;
+    }
+
+    internal static SignSummary Summarize(IReadOnlyList<MacSign.Signing.SignedFile> files, string setupFile)
+    {
+        static bool IsUnconfirmed(MacSign.Signing.SignedFile f) => f.Outcome is
+            Outcome.AlreadySignedButAltered or Outcome.AlreadySignedButUnverifiable;
+
+        // macOS opens the same file whether é is typed as one character or two; the folder
+        // listing returns whichever the disk has.
+        static string Normal(string path) => Path.GetFullPath(path).Normalize();
+        var setupPath = Normal(setupFile);
+        var setup = files.FirstOrDefault(f =>
+            string.Equals(Normal(f.Path), setupPath, StringComparison.OrdinalIgnoreCase));
+        var signed = files.Where(f => f.Outcome == Outcome.Signed).ToList();
+        return new SignSummary(
+            setup is null ? SetupSignature.NotSignable
+                : setup.Outcome == Outcome.Signed ? SetupSignature.Signed
+                : SetupSignature.AlreadySigned,
+            signed.Count,
+            files.Where(IsUnconfirmed).Select(f => Path.GetFileName(f.Path)).ToList(),
+            signed.Count > 0 && signed.All(f => f.Timestamped));
     }
 
     /// <summary>

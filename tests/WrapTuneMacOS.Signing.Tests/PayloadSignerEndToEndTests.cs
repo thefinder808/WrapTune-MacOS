@@ -50,6 +50,16 @@ public sealed class PayloadSignerEndToEndTests
             // signature) — the engine detects it in-process, no external verify.
             var rerun = await signer.SignAsync(dir, script, options);
             Assert.True(rerun.Success, rerun.Error);
+
+            // …and the two runs must not be reported alike.
+            AssertSummary(result, SetupSignature.Signed, 1);
+            AssertSummary(rerun, SetupSignature.AlreadySigned, 0);
+
+            // A setup file that can't be signed, next to one that already is.
+            var cmd = Path.Combine(dir, "install.cmd");
+            await File.WriteAllTextAsync(cmd, "@echo off\r\n");
+            var mixed = await signer.SignAsync(dir, cmd, options with { SignAllSignableFiles = true });
+            AssertSummary(mixed, SetupSignature.NotSignable, 0);
         }
         finally
         {
@@ -105,6 +115,68 @@ public sealed class PayloadSignerEndToEndTests
         finally
         {
             try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    private static void AssertSummary(SignResult result, SetupSignature setup, int signed, params string[] unconfirmed)
+    {
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(setup, result.Summary!.Setup);
+        Assert.Equal(signed, result.Summary.SignedCount);
+        Assert.Equal(unconfirmed, result.Summary.Unconfirmed);
+        Assert.False(result.Summary.Timestamped);   // these tests never use a timestamp server
+    }
+
+    [Theory]
+    [InlineData(MacSign.Signing.SignedFileOutcome.Signed, SetupSignature.Signed)]
+    [InlineData(MacSign.Signing.SignedFileOutcome.AlreadySigned, SetupSignature.AlreadySigned)]
+    public void Setup_file_is_recognized_however_its_accents_are_stored(
+        MacSign.Signing.SignedFileOutcome outcome, SetupSignature expected)
+    {
+        var s = PayloadSigner.Summarize([new("/app/Cafe\u0301.exe", outcome)], "/app/Caf\u00e9.exe");
+        Assert.Equal(expected, s.Setup);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_bad_setup_signature_stops_the_run_before_anything_is_signed(bool wholeFolder)
+    {
+        if (!await SigningTestEnv.HasOpenSslAsync()) return; // openssl not available — skip.
+        var dir = Directory.CreateTempSubdirectory("wt-sign-bad-").FullName;
+        try
+        {
+            var options = new SigningOptions
+            {
+                CertMode = CertMode.Pfx, PfxPath = await SigningTestEnv.CreateSelfSignedPfxAsync(dir), Secret = SigningTestEnv.Password,
+                SignAllSignableFiles = wholeFolder,
+            };
+            var signer = PayloadSigner.TryCreate(options, out _)!;
+            var script = Path.Combine(dir, "install.ps1");
+            await File.WriteAllTextAsync(script, "Write-Host 'hi'\n");
+            AssertSummary(await signer.SignAsync(dir, script, options), SetupSignature.Signed, 1);
+
+            var signed = await File.ReadAllBytesAsync(script);
+            await File.WriteAllBytesAsync(script, [.. "calc\n"u8, .. signed]);
+            var other = Path.Combine(dir, "helper.ps1");
+            const string helper = "Write-Host 'helper'\n";
+            await File.WriteAllTextAsync(other, helper);
+
+            async Task Refused(string expected)
+            {
+                var r = await signer.SignAsync(dir, script, options);
+                Assert.False(r.Success);
+                Assert.Contains(expected, r.Error);
+                Assert.Equal(helper, await File.ReadAllTextAsync(other));
+            }
+            await Refused("changed after it was signed");
+
+            await File.WriteAllBytesAsync(script, [.. "# Caf"u8, 0xE9, .. "\n"u8, .. signed]);   // Windows code page
+            await Refused("turn signing off");
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
         }
     }
 }

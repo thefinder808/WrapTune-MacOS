@@ -305,11 +305,11 @@ public sealed class PackagingFlowTests
     public void Sign_stage_detail_reflects_the_mode_not_a_stale_pfx_path()
     {
         Assert.Equal("contoso-ov.pfx · timestamped",
-            PackagingFlow.SignStageDetail(CertMode.Pfx, "/certs/contoso-ov.pfx"));
+            PackagingFlow.SignStageDetail(CertMode.Pfx, "/certs/contoso-ov.pfx", SignedOk));
         Assert.Equal("hsm · timestamped",
-            PackagingFlow.SignStageDetail(CertMode.Pkcs11, "/certs/contoso-ov.pfx"));
+            PackagingFlow.SignStageDetail(CertMode.Pkcs11, "/certs/contoso-ov.pfx", SignedOk));
         Assert.Equal("azure · timestamped",
-            PackagingFlow.SignStageDetail(CertMode.TrustedSigning, "/certs/leftover.pfx"));
+            PackagingFlow.SignStageDetail(CertMode.TrustedSigning, "/certs/leftover.pfx", SignedOk));
     }
 
     [Fact]
@@ -322,5 +322,26 @@ public sealed class PackagingFlowTests
 
         Assert.Equal(0.0, PackagingFlow.OverallFraction(5, 0, null), precision: 5);
         Assert.Equal(1.0, PackagingFlow.OverallFraction(5, 5, null), precision: 5);
+    }
+
+    private static readonly SignSummary SignedOk = new(SetupSignature.Signed, 1, [], Timestamped: true);
+
+    [Theory]
+    [InlineData(SetupSignature.Signed, 1, 0, true, "signed · pfx")]
+    [InlineData(SetupSignature.Signed, 1, 0, false, "signed · pfx · no timestamp")]
+    [InlineData(SetupSignature.AlreadySigned, 0, 0, false, "already signed")]
+    [InlineData(SetupSignature.AlreadySigned, 3, 2, true, "already signed · 3 others signed · 2 not confirmed")]
+    [InlineData(SetupSignature.NotSignable, 0, 0, false, "not signed")]
+    [InlineData(SetupSignature.NotSignable, 1, 0, false, "1 file signed · pfx · no timestamp")]
+    [InlineData(SetupSignature.NotSignable, 2, 0, true, "2 files signed · pfx")]
+    public void Signed_label_says_what_happened(SetupSignature setup, int signed, int bad, bool stamped, string expected)
+        => Assert.Equal(expected, PackagingFlow.SignedLabel(CertMode.Pfx, new SignSummary(
+            setup, signed, Enumerable.Repeat("x.dll", bad).ToList(), stamped)));
+
+    [Fact]
+    public void Sign_stage_never_claims_a_timestamp_it_did_not_get()
+    {
+        Assert.Equal("a.pfx · no timestamp", PackagingFlow.SignStageDetail(CertMode.Pfx, "/x/a.pfx", SignedOk with { Timestamped = false }));
+        Assert.Equal("nothing to sign", PackagingFlow.SignStageDetail(CertMode.Pfx, "/x/a.pfx", SignedOk with { SignedCount = 0 }));
     }
 }
