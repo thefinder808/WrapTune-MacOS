@@ -1849,10 +1849,14 @@ public partial class MainWindow : Window
     /// first one's, and two installs would swap the same app bundle.</summary>
     internal void ShowUpdateWindow(UpdateInfo info)
     {
-        if (_updateWindow is not null) { _updateWindow.Activate(); return; }
-        _updateWindow = new UpdateWindow(info, _updates, () => _running);
-        _updateWindow.Closed += (_, _) => _updateWindow = null;
-        _updateWindow.Show(this);
+        if (_updateWindow is { } open)
+        {
+            if (open.IsInstalling || open.Version == info.Version) { open.Activate(); return; }
+            open.Close();   // an even newer version came out meanwhile
+        }
+        var window = _updateWindow = new UpdateWindow(info, _updates, () => _running);
+        window.Closed += (_, _) => { if (_updateWindow == window) _updateWindow = null; };
+        window.Show(this);
     }
 
     /// <summary>Help → "Check for Updates…": always gives feedback — the update dialog

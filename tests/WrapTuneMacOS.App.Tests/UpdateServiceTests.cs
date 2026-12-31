@@ -145,7 +145,25 @@ public sealed class UpdateServiceTests
 
         window.Close();
         main.ShowUpdateWindow(info);
-        Assert.Single(main.OwnedWindows);
+        main.ShowUpdateWindow(info with { Version = "9.9.10" });   // replaces the older offer
+        Assert.Equal("9.9.10", Assert.IsType<UpdateWindow>(Assert.Single(main.OwnedWindows)).Version);
+    }
+
+    [Fact]
+    public async Task A_download_changed_after_verification_is_not_installed()
+    {
+        var dir = Directory.CreateTempSubdirectory("wraptune-test-").FullName;
+        var dmg = Path.Combine(dir, "x.dmg");
+        File.WriteAllText(dmg, "verified");
+        var sha = await UpdateService.Sha256Async(dmg, default);
+        File.WriteAllText(dmg, "swapped");
+
+        var r = await new UpdateService().InstallAndRelaunchAsync(
+            dmg, sha, "9.9.9", Path.Combine(dir, "WrapTune.app"), CancellationToken.None);
+
+        Assert.False(r.Success);
+        Assert.Contains("changed after it was verified", r.Detail);
+        Directory.Delete(dir, true);
     }
 
     [AvaloniaFact]
@@ -174,6 +192,15 @@ public sealed class UpdateServiceTests
         var svc = new UpdateService();
         Assert.True(await svc.VerifyAsync(dmg, version, CancellationToken.None));
         Assert.False(await svc.VerifyAsync(dmg, version + ".1", CancellationToken.None));   // not the advertised version
+
+        // Optionally install it too, over the bundle in this folder. The swap happens
+        // once the test process exits, so the caller checks the outcome.
+        if (Environment.GetEnvironmentVariable("WRAPTUNE_TEST_INSTALL_DIR") is not { Length: > 0 } dir) return;
+        var copy = Path.Combine(dir, "download.dmg");   // the swap deletes its download
+        File.Copy(dmg, copy);
+        var r = await svc.InstallAndRelaunchAsync(copy, await UpdateService.Sha256Async(copy, default),
+            version, Path.Combine(dir, "WrapTune.app"), CancellationToken.None);
+        Assert.True(r.Success, r.Detail);
     }
 
     [Fact]

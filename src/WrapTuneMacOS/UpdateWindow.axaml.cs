@@ -34,6 +34,9 @@ public partial class UpdateWindow : Window
 
     /// <summary>The verified download, kept while the user decides when to restart.</summary>
     private string? _verifiedDmg;
+    private string _verifiedSha256 = "";
+
+    internal string Version => _info.Version;
 
     // Parameterless ctor for the Avalonia XAML loader/previewer only.
     public UpdateWindow() : this(new UpdateInfo("0.0.0", "", "", "", ""), new UpdateService()) { }
@@ -69,9 +72,11 @@ public partial class UpdateWindow : Window
                 if (dmg is null) { FailSoft("Download failed. Open the release page to update manually."); return; }
 
                 SetStatus("Verifying…");
+                var sha256 = await UpdateService.Sha256Async(dmg, _cts.Token);
                 if (!await _service.VerifyAsync(dmg, _info.Version, _cts.Token))
                 { FailSoft("Couldn’t verify the download. Open the release page to update manually."); return; }
                 _verifiedDmg = dmg;
+                _verifiedSha256 = sha256;
             }
 
             if (_isBusy())
@@ -86,7 +91,8 @@ public partial class UpdateWindow : Window
             // as the check above; from here the main window won't start a run.
             _swapping = true;
             SetStatus("Installing…");
-            var r = await _service.InstallAndRelaunchAsync(_verifiedDmg, _info.Version, CancellationToken.None);
+            var r = await _service.InstallAndRelaunchAsync(
+                _verifiedDmg, _verifiedSha256, _info.Version, CancellationToken.None);
             if (!r.Success)
             {
                 _swapping = false;
