@@ -239,50 +239,60 @@ public sealed class UpdateService
             var app = apps[0];
             if (!string.Equals(Path.GetFileName(app), ExpectedAppName, StringComparison.Ordinal)) return false;
 
-            // codesign -d -vvv → signed identity fields (writes to stderr).
-            var d = await RunAsync(Codesign, ["-d", "-vvv", app], ct);
-            var info = d.StdOut + "\n" + d.StdErr;
-            bool identityOk =
-                string.Equals(Match(info, @"^TeamIdentifier=(.+)$"), ExpectedTeamId, StringComparison.Ordinal)
-                && string.Equals(Match(info, @"^Identifier=(.+)$"), ExpectedBundleId, StringComparison.Ordinal)
-                && string.Equals(Path.GetFileName(Match(info, @"^Executable=(.+)$") ?? ""),
-                                 ExpectedExecutable, StringComparison.Ordinal);
-
-            // Signature must verify, and Gatekeeper must accept (notarized Developer ID).
-            var verify = await RunAsync(Codesign, ["--verify", "--deep", "--strict", "--verbose=2", app], ct);
-            var spctl = await RunAsync(Spctl, ["--assess", "--type", "exec", "-vv", app], ct);
-
-            // Bind to the advertised version: CFBundleShortVersionString must equal it.
-            // The Info.plist is sealed by the (verified) signature, so this is
-            // tamper-evident.
-            bool versionOk = string.Equals(
-                await ReadShortVersionFromPlistAsync(Path.Combine(app, "Contents", "Info.plist"), ct),
-                expectedVersion, StringComparison.Ordinal);
-
-            // Defense in depth: the downloaded .dmg must itself be a signed, notarized
-            // image. Not `xcrun stapler validate`: xcrun only works with Xcode or the
-            // Command Line Tools installed, so on most Macs it failed and no update
-            // could ever be verified.
-            var image = await RunAsync(Spctl,
-                ["--assess", "--type", "open", "--context", "context:primary-signature", "-vv", dmgPath], ct);
-
-            // Gatekeeper accepts everything once a user turns it off, so its verdict
-            // can't be the only proof. codesign checks the certificate chain and
-            // notarization regardless.
-            var appRequirement = await RunAsync(Codesign,
-                ["--verify", "--strict", "--test-requirement", ReleaseRequirement, app], ct);
-            var imageRequirement = await RunAsync(Codesign,
-                ["--verify", "--strict", "--test-requirement", ReleaseRequirement, dmgPath], ct);
-
-            return identityOk && verify.ExitCode == 0 && spctl.ExitCode == 0
-                && versionOk && image.ExitCode == 0
-                && appRequirement.ExitCode == 0 && imageRequirement.ExitCode == 0;
+            return await IsTrustedReleaseAsync(app, dmgPath, expectedVersion, ct);
         }
         finally
         {
             if (attached) await RunAsync(Hdiutil, ["detach", mount, "-force"], CancellationToken.None);
             try { if (Directory.Exists(mount)) Directory.Delete(mount); } catch { /* best-effort */ }
         }
+    }
+
+    /// <summary>The trust gate applied to a mounted release. Shared by
+    /// <see cref="VerifyAsync"/> and the install step, so the bundle that gets installed
+    /// is held to the same criteria as the download, not assumed to still be it.</summary>
+    private static async Task<bool> IsTrustedReleaseAsync(
+        string app, string dmgPath, string expectedVersion, CancellationToken ct)
+    {
+        // codesign -d -vvv → signed identity fields (writes to stderr).
+        var d = await RunAsync(Codesign, ["-d", "-vvv", app], ct);
+        var info = d.StdOut + "\n" + d.StdErr;
+        bool identityOk =
+            string.Equals(Match(info, @"^TeamIdentifier=(.+)$"), ExpectedTeamId, StringComparison.Ordinal)
+            && string.Equals(Match(info, @"^Identifier=(.+)$"), ExpectedBundleId, StringComparison.Ordinal)
+            && string.Equals(Path.GetFileName(Match(info, @"^Executable=(.+)$") ?? ""),
+                             ExpectedExecutable, StringComparison.Ordinal);
+
+        // Signature must verify, and Gatekeeper must accept (notarized Developer ID).
+        var verify = await RunAsync(Codesign, ["--verify", "--deep", "--strict", "--verbose=2", app], ct);
+        var spctl = await RunAsync(Spctl, ["--assess", "--type", "exec", "-vv", app], ct);
+
+        // Bind to the advertised version: CFBundleShortVersionString must equal it.
+        // The Info.plist is sealed by the (verified) signature, so this is
+        // tamper-evident.
+        bool versionOk = string.Equals(
+            await ReadShortVersionFromPlistAsync(Path.Combine(app, "Contents", "Info.plist"), ct),
+            expectedVersion, StringComparison.Ordinal);
+
+        // Defense in depth: the downloaded .dmg must itself be a signed, notarized
+        // image. Not `xcrun stapler validate`: xcrun only works with Xcode or the
+        // Command Line Tools installed, so on most Macs it failed and no update
+        // could ever be verified.
+        var image = await RunAsync(Spctl,
+            ["--assess", "--type", "open", "--context", "context:primary-signature", "-vv", dmgPath], ct);
+
+        // Gatekeeper accepts everything once a user turns it off, so its verdict
+        // can't be the only proof. codesign checks the certificate chain and
+        // notarization regardless. --check-notarization asks Apple,
+        // because the app inside the image has no stapled ticket of its own.
+        var imageRequirement = await RunAsync(Codesign,
+            ["--verify", "--strict", "--check-notarization", "--test-requirement", ReleaseRequirement, dmgPath], ct);
+        var appRequirement = await RunAsync(Codesign,
+            ["--verify", "--strict", "--check-notarization", "--test-requirement", ReleaseRequirement, app], ct);
+
+        return identityOk && verify.ExitCode == 0 && spctl.ExitCode == 0
+            && versionOk && image.ExitCode == 0
+            && appRequirement.ExitCode == 0 && imageRequirement.ExitCode == 0;
     }
 
     private static async Task<string?> ReadShortVersionFromPlistAsync(string plist, CancellationToken ct)
@@ -374,14 +384,15 @@ public sealed class UpdateService
         catch { return false; }
     }
 
-    /// <summary>Mount the (already-verified) DMG, stage the new app, write a detached
+    /// <summary>Mount the DMG, verify it again, stage the new app, write a detached
     /// helper that waits for us to exit, atomically swaps the bundle, and relaunches.
     /// Returns a failure (without quitting) if the install dir isn't writable.</summary>
-    public Task<UpdateOpResult> InstallAndRelaunchAsync(string dmgPath, CancellationToken ct)
-        => InstallAndRelaunchAsync(dmgPath, InstalledAppPathFrom(AppContext.BaseDirectory), ct);
+    public Task<UpdateOpResult> InstallAndRelaunchAsync(string dmgPath, string expectedVersion, CancellationToken ct)
+        => InstallAndRelaunchAsync(dmgPath, expectedVersion, InstalledAppPathFrom(AppContext.BaseDirectory), ct);
 
     // installedAppPath is injectable for tests.
-    public async Task<UpdateOpResult> InstallAndRelaunchAsync(string dmgPath, string installedAppPath, CancellationToken ct)
+    public async Task<UpdateOpResult> InstallAndRelaunchAsync(
+        string dmgPath, string expectedVersion, string installedAppPath, CancellationToken ct)
     {
         var parent = Path.GetDirectoryName(installedAppPath) ?? "/Applications";
         if (!DirWritable(parent))
@@ -408,6 +419,13 @@ public sealed class UpdateService
                 && string.Equals(Path.GetFileName(apps[0]), ExpectedAppName, StringComparison.Ordinal)
                 ? apps[0] : null;
             if (src is null) return UpdateOpResult.Fail("The disk image must contain exactly one WrapTune.app.");
+
+            // Check again what is mounted HERE. VerifyAsync looked at its own mount of a
+            // file in the temp folder, possibly a long packaging run ago; a file swapped
+            // since then must not be installed.
+            if (!await IsTrustedReleaseAsync(src, dmgPath, expectedVersion, ct))
+                return UpdateOpResult.Fail(
+                    "The update no longer passes verification and was not installed. Open the release page to update manually.");
 
             Directory.CreateDirectory(staged);
             var stagedApp = Path.Combine(staged, Path.GetFileName(src));

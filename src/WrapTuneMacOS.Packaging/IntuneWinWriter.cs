@@ -108,7 +108,8 @@ public sealed class IntuneWinWriter : IIntuneWinPackager
         // final rename stays on one volume, and only takes the real name once it is
         // complete.
         var partial = Path.Combine(Path.GetDirectoryName(outputPath)!,
-            $".wraptune-{Guid.NewGuid():N}.partial");
+            $"{PartialPrefix}{Guid.NewGuid():N}{PartialExtension}");
+        DeleteAbandonedPartials(Path.GetDirectoryName(outputPath)!);
 
         try
         {
@@ -190,6 +191,38 @@ public sealed class IntuneWinWriter : IIntuneWinPackager
             try { File.Delete(partial); } catch { /* best-effort; already renamed on success */ }
             try { Directory.Delete(work, recursive: true); } catch { /* best-effort temp cleanup */ }
         }
+    }
+
+    // ── Unfinished packages ─────────────────────────────────────────────────
+
+    private const string PartialPrefix = ".wraptune-";
+    private const string PartialExtension = ".partial";
+
+    /// <summary>True for the hidden file a package is assembled in. One can outlive a
+    /// crash or a power cut; it is never part of a payload.</summary>
+    private static bool IsPartialFile(string name) =>
+        name.StartsWith(PartialPrefix, StringComparison.OrdinalIgnoreCase)
+        && name.EndsWith(PartialExtension, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Removes unfinished packages left by a run that was killed. Another copy of
+    /// WrapTune may be writing one right now, so only files that nobody has open and that
+    /// haven't been touched for an hour go.</summary>
+    private static void DeleteAbandonedPartials(string folder)
+    {
+        try
+        {
+            foreach (var path in Directory.EnumerateFiles(folder, PartialPrefix + "*" + PartialExtension))
+            {
+                if (DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < TimeSpan.FromHours(1)) continue;
+                try
+                {
+                    using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+                    File.Delete(path);
+                }
+                catch { /* in use, or not ours to delete */ }
+            }
+        }
+        catch { /* best-effort cleanup */ }
     }
 
     // ── Setup file location ─────────────────────────────────────────────────
@@ -288,7 +321,7 @@ public sealed class IntuneWinWriter : IIntuneWinPackager
         // Case-insensitive on purpose: macOS volumes usually are, and two files
         // differing only in case from the output package isn't a real payload.
         bool IsLeftOut(FileSystemInfo f) =>
-            IsMacMetadataFile(f.Name) ||
+            IsMacMetadataFile(f.Name) || IsPartialFile(f.Name) ||
             string.Equals(f.FullName, outputPath, StringComparison.OrdinalIgnoreCase);
 
         var files = new List<FileInfo>();
@@ -308,6 +341,7 @@ public sealed class IntuneWinWriter : IIntuneWinPackager
                     emptyDirs.Add(dir);
             }
             else if (IsMacMetadataFile(info.Name)) metadataSkipped++;
+            else if (IsPartialFile(info.Name)) continue;
             else if (IsLeftOut(info)) previousOutputSkipped = true;
             else
             {

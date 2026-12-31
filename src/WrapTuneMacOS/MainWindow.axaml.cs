@@ -843,6 +843,11 @@ public partial class MainWindow : Window
     private async void BtnPackage_Click(object? sender, RoutedEventArgs e)
     {
         if (_running) return;
+        if (_updateWindow is { IsInstalling: true })
+        {
+            SetStatus("Installing an update. WrapTune is about to restart.", null);
+            return;
+        }
         TxtOutput.Text = string.Empty;
 
         if (ValidateInputs() is { } error)
@@ -1832,10 +1837,22 @@ public partial class MainWindow : Window
                 var latest = AppSettings.Update(x => x.LastUpdateCheckUtc = DateTime.UtcNow.ToString("o"));
 
                 if (r.UpdateAvailable && r.Info is not null && r.Info.Version != latest.SkippedUpdateVersion)
-                    Dispatcher.UIThread.Post(() => new UpdateWindow(r.Info, _updates, () => _running).Show(this));
+                    Dispatcher.UIThread.Post(() => ShowUpdateWindow(r.Info));
             }
             catch { /* background only */ }
         });
+    }
+
+    private UpdateWindow? _updateWindow;
+
+    /// <summary>One update window at a time: a second one's download would delete the
+    /// first one's, and two installs would swap the same app bundle.</summary>
+    internal void ShowUpdateWindow(UpdateInfo info)
+    {
+        if (_updateWindow is not null) { _updateWindow.Activate(); return; }
+        _updateWindow = new UpdateWindow(info, _updates, () => _running);
+        _updateWindow.Closed += (_, _) => _updateWindow = null;
+        _updateWindow.Show(this);
     }
 
     /// <summary>Help → "Check for Updates…": always gives feedback — the update dialog
@@ -1849,7 +1866,7 @@ public partial class MainWindow : Window
         {
             // A manual check overrides a previously skipped version on purpose —
             // the user is explicitly asking.
-            new UpdateWindow(r.Info, _updates, () => _running).Show(this);
+            ShowUpdateWindow(r.Info);
             SetStatus($"Update {r.Info.Version} available.", null);
         }
         else if (r.Error is not null)

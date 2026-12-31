@@ -120,6 +120,35 @@ public sealed class UpdateServiceTests
     }
 
     [AvaloniaFact]
+    public void UpdateWindow_asks_before_restarting_after_a_run()
+    {
+        var w = new UpdateWindow(new UpdateInfo("9.9.9", "", "", "x.dmg", "https://example.test/x.dmg"), new UpdateService());
+        w.Show();
+
+        w.OfferRestart();
+
+        Assert.Equal("Restart to Update", w.FindControl<Button>("BtnInstall")!.Content);
+        Assert.True(w.FindControl<Button>("BtnInstall")!.IsEnabled);
+        Assert.False(w.IsInstalling);   // still free to package, or to close this window
+    }
+
+    [AvaloniaFact]
+    public void Only_one_update_window_opens_at_a_time()
+    {
+        var main = new MainWindow();
+        main.Show();
+        var info = new UpdateInfo("9.9.9", "", "", "x.dmg", "https://example.test/x.dmg");
+
+        main.ShowUpdateWindow(info);
+        main.ShowUpdateWindow(info);
+        var window = Assert.IsType<UpdateWindow>(Assert.Single(main.OwnedWindows));
+
+        window.Close();
+        main.ShowUpdateWindow(info);
+        Assert.Single(main.OwnedWindows);
+    }
+
+    [AvaloniaFact]
     public async Task UpdateWindow_can_be_dismissed_while_it_waits_for_a_run()
     {
         var info = new UpdateInfo("9.9.9", "", "", "x.dmg", "https://example.test/x.dmg");

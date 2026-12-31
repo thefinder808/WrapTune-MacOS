@@ -75,10 +75,17 @@ public static class IntuneWinReader
             ReadHeader(es, storedMac, iv);
             using var hmac = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, macKey);
             hmac.AppendData(iv);
+            // Encrypted data doesn't compress, so content that expands far beyond its
+            // stored size was crafted to fill the disk.
+            long limit = contentEntry.CompressedLength * 2 + (1 << 20), total = 0;
             var buffer = new byte[1 << 20];
             int n;
             while ((n = es.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                if ((total += n) > limit)
+                    throw new FormatException("The package content expands to far more than its stored size, so it can't be genuine.");
                 hmac.AppendData(buffer.AsSpan(0, n));
+            }
             computedMac = hmac.GetHashAndReset();
         }
 
