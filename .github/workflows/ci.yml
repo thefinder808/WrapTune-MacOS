@@ -80,16 +80,3 @@ jobs:
             **/TestResults/**/*.dmp
             **/TestResults/**/Sequence_*.xml
           if-no-files-found: ignore
-
-      - name: TEMPORARY - verify and install the live release
-        run: |
-          D="$RUNNER_TEMP/up"; mkdir -p "$D/inst/WrapTune.app"; echo old > "$D/inst/WrapTune.app/old"
-          curl -fsSL -o "$D/WrapTuneMacOS-2.1.1-osx-arm64.dmg" https://github.com/thefinder808/WrapTune-MacOS/releases/download/v2.1.1/WrapTuneMacOS-2.1.1-osx-arm64.dmg
-          export WRAPTUNE_TEST_DMG="$D/WrapTuneMacOS-2.1.1-osx-arm64.dmg" WRAPTUNE_TEST_DMG_VERSION=2.1.1 WRAPTUNE_TEST_INSTALL_DIR="$D/inst" DEVELOPER_DIR=/nonexistent
-          dotnet test tests/WrapTuneMacOS.App.Tests -c Release --filter VerifyAsync_accepts_a_genuine_release
-          for i in $(seq 30); do [ -d "$D/inst/WrapTune.app/Contents" ] && [ ! -e "$D/inst/WrapTune.app.old" ] && break; sleep 1; done
-          sleep 3; ls -la "$D/inst"
-          echo "INSTALLED: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$D/inst/WrapTune.app/Contents/Info.plist")"
-          codesign --verify --deep --strict "$D/inst/WrapTune.app" && echo "INSTALLED SIGNATURE: ok"
-          for v in 2.1.1 2.1.0; do codesign --verify --test-requirement "=identifier \"com.thefinder808.WrapTuneMacOS\" and info[CFBundleShortVersionString] = \"$v\"" "$D/inst/WrapTune.app" && echo "REQUIRE $v: accepted" || echo "REQUIRE $v: refused"; done
-          pgrep -fl WrapTuneMacOS || echo "NOT RUNNING"
